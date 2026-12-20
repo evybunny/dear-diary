@@ -1,0 +1,1817 @@
+import { useState, useEffect, useRef } from 'react'
+import { Canvas, StaticCanvas, FabricImage, IText, Rect, Line, FabricObject } from 'fabric'
+import './App.css'
+
+const STORAGE_KEY = 'dear-diary-pages-count'
+const LEGACY_STORAGE_KEY = 'dear-diary-spread'
+const getPageStorageKey = (page) => `dear-diary-spread-page-${page}`
+const getDesignStorageKey = (page, side) => `dear-diary-design-${page}-${side}`
+const STICKER_DB_NAME = 'dear-diary-sticker-library'
+const STICKER_STORE_NAME = 'stickers'
+const BOOK_WIDTH = 1200
+const BOOK_HEIGHT = 600
+
+// Extra properties are saved with Fabric objects so planner controls remain interactive after reload.
+FabricObject.customProperties = ['plannerToggle', 'plannerType', 'plannerSide', 'isPageBackground', 'pageSide']
+
+const createPageThumbnail = async (savedData) => {
+  const element = document.createElement('canvas')
+
+  const previewCanvas = new StaticCanvas(element, {
+    width: 1200,
+    height: 600,
+    backgroundColor: '#fffafa',
+  })
+
+  try {
+    if (savedData) {
+      await previewCanvas.loadFromJSON(JSON.parse(savedData))
+    }
+
+    previewCanvas.requestRenderAll()
+
+    return previewCanvas.toDataURL({
+      format: 'png',
+      multiplier: 0.18,
+    })
+  } finally {
+    previewCanvas.dispose()
+  }
+}
+
+// STICKER DATABASE
+
+const openStickerDatabase = () =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.open(STICKER_DB_NAME, 1)
+
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STICKER_STORE_NAME)) {
+        request.result.createObjectStore(STICKER_STORE_NAME, {
+          keyPath: 'id'
+        })
+      }
+    }
+
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+
+const getAllSavedStickers = async () => {
+  const db = await openStickerDatabase()
+
+  return new Promise((resolve, reject) => {
+    const request = db
+      .transaction(STICKER_STORE_NAME, 'readonly')
+      .objectStore(STICKER_STORE_NAME)
+      .getAll()
+
+    request.onsuccess = () => {
+      resolve(request.result.sort((a, b) => b.createdAt - a.createdAt))
+      db.close()
+    }
+
+    request.onerror = () => {
+      reject(request.error)
+      db.close()
+    }
+  })
+}
+
+const saveStickerToLibrary = async (sticker) => {
+  const db = await openStickerDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(STICKER_STORE_NAME, 'readwrite')
+
+    transaction.objectStore(STICKER_STORE_NAME).put(sticker)
+
+    transaction.oncomplete = () => {
+      resolve(sticker)
+      db.close()
+    }
+
+    transaction.onerror = () => {
+      reject(transaction.error)
+      db.close()
+    }
+  })
+}
+// DIARY PAGE DATABASE
+
+const DIARY_DB_NAME = 'dear-diary-database'
+const DIARY_STORE_NAME = 'pages'
+
+const openDiaryDatabase = () =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.open(DIARY_DB_NAME, 1)
+
+    request.onupgradeneeded = () => {
+      const db = request.result
+
+      if (!db.objectStoreNames.contains(DIARY_STORE_NAME)) {
+        db.createObjectStore(DIARY_STORE_NAME, {
+          keyPath: 'page'
+        })
+      }
+    }
+
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+
+const saveDiaryPageToDB = async (page, data) => {
+  const db = await openDiaryDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(
+      DIARY_STORE_NAME,
+      'readwrite'
+    )
+
+    transaction.objectStore(DIARY_STORE_NAME).put({
+      page,
+      data,
+      updatedAt: Date.now()
+    })
+
+    transaction.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+
+    transaction.onerror = () => {
+      db.close()
+      reject(transaction.error)
+    }
+  })
+}
+
+const getDiaryPageFromDB = async (page) => {
+  const db = await openDiaryDatabase()
+
+  return new Promise((resolve, reject) => {
+    const request = db
+      .transaction(DIARY_STORE_NAME, 'readonly')
+      .objectStore(DIARY_STORE_NAME)
+      .get(page)
+
+    request.onsuccess = () => {
+      db.close()
+      resolve(request.result?.data || null)
+    }
+
+    request.onerror = () => {
+      db.close()
+      reject(request.error)
+    }
+  })
+}
+const deleteStickerFromLibrary = async (id) => {
+  const db = await openStickerDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(STICKER_STORE_NAME, 'readwrite')
+
+    transaction.objectStore(STICKER_STORE_NAME).delete(id)
+
+    transaction.oncomplete = () => {
+      resolve()
+      db.close()
+    }
+
+    transaction.onerror = () => {
+      reject(transaction.error)
+      db.close()
+    }
+  })
+}
+
+function App() {
+  const [password, setPassword] = useState('')
+  const [isOpen, setIsOpen] = useState(false)
+
+  const [pageCount, setPageCount] = useState(() => {
+    const savedCount = Number(localStorage.getItem(STORAGE_KEY))
+    return Number.isFinite(savedCount) && savedCount > 0 ? savedCount : 1
+  })
+
+  const [currentPage, setCurrentPage] = useState(1)
+  const [activeSide, setActiveSide] = useState('left')
+  const [paperColor, setPaperColor] = useState('#fffafa')
+  const [paperTemplate, setPaperTemplate] = useState('plain')
+  const [plannerType, setPlannerType] = useState('todo')
+  const [pagePreviews, setPagePreviews] = useState({})
+  const [fontFamily, setFontFamily] = useState('Cormorant Garamond')
+
+  const [customStickers, setCustomStickers] = useState([])
+  const [stickerCategory, setStickerCategory] = useState('Coquette')
+  const [libraryCategory, setLibraryCategory] = useState('All')
+
+  const canvasElement = useRef(null)
+  const fabricCanvas = useRef(null)
+  const fileInput = useRef(null)
+  const stickerInput = useRef(null)
+
+  const currentPageRef = useRef(1)
+  const pageCountRef = useRef(pageCount)
+  const skipCurrentCleanupSave = useRef(false)
+
+  useEffect(() => {
+    currentPageRef.current = currentPage
+    const savedDesign = localStorage.getItem(getDesignStorageKey(currentPage, activeSide))
+
+    if (savedDesign) {
+      try {
+        const design = JSON.parse(savedDesign)
+        setPaperTemplate(design.template || 'plain')
+        setPaperColor(design.color || '#fffafa')
+      } catch {
+        // Keep the current controls if old design metadata is invalid.
+      }
+    } else {
+      setPaperTemplate('plain')
+      setPaperColor('#fffafa')
+    }
+  }, [currentPage, activeSide])
+
+  useEffect(() => {
+    pageCountRef.current = pageCount
+    localStorage.setItem(STORAGE_KEY, String(pageCount))
+  }, [pageCount])
+
+  // LOAD PAGE PREVIEWS
+
+  useEffect(() => {
+    let cancelled = false
+
+    const loadPreviews = async () => {
+      const previews = {}
+
+      for (let page = 1; page <= pageCount; page++) {
+        const savedData = await getDiaryPageFromDB(page)
+
+        if (!savedData) continue
+
+        try {
+          previews[page] = await createPageThumbnail(savedData)
+        } catch (error) {
+          console.error('Could not create page preview:', error)
+        }
+      }
+
+      if (!cancelled) {
+        setPagePreviews(previews)
+      }
+    }
+
+    loadPreviews()
+
+    return () => {
+      cancelled = true
+    }
+  }, [pageCount, isOpen])
+
+  // LOAD STICKER LIBRARY
+
+  useEffect(() => {
+    getAllSavedStickers()
+      .then(setCustomStickers)
+      .catch((error) => {
+        console.error('Could not load sticker library:', error)
+      })
+  }, [])
+
+  // INITIALIZE CANVAS
+  useEffect(() => {
+    if (!isOpen || !canvasElement.current) return
+
+    const editor = new Canvas(canvasElement.current, {
+      width: BOOK_WIDTH,
+      height: BOOK_HEIGHT,
+      backgroundColor: '#fffafa',
+      selection: true,
+      preserveObjectStacking: true,
+    })
+
+    fabricCanvas.current = editor
+
+    let saveTimer
+    const pageStorageKey = getPageStorageKey(currentPage)
+
+    const save = () => {
+      clearTimeout(saveTimer)
+
+      saveTimer = setTimeout(async () => {
+        try {
+          const savedData = JSON.stringify(editor.toJSON())
+          await saveDiaryPageToDB(currentPage, savedData)
+        } catch (error) {
+          console.error('Could not save diary page:', error)
+        }
+      }, 500)
+    }
+
+    const initialize = async () => {
+      try {
+        let saved = await getDiaryPageFromDB(currentPage)
+
+        if (!saved) {
+          saved = localStorage.getItem(pageStorageKey)
+
+          if (!saved && currentPage === 1) {
+            saved = localStorage.getItem(LEGACY_STORAGE_KEY)
+          }
+
+          if (saved) {
+            await saveDiaryPageToDB(currentPage, saved)
+          }
+        }
+
+        if (saved) {
+          try {
+            await editor.loadFromJSON(JSON.parse(saved))
+
+            const unwantedBlocks = editor.getObjects().filter(
+              (object) =>
+                object.type === 'rect' &&
+                object.isPageBackground !== true
+            )
+
+            unwantedBlocks.forEach((object) => {
+              editor.remove(object)
+            })
+
+            await saveDiaryPageToDB(
+              currentPage,
+              JSON.stringify(editor.toJSON())
+            )
+          } catch (error) {
+            console.error('Could not restore diary page:', error)
+          }
+        }
+
+        editor.requestRenderAll()
+
+        editor.on('object:added', save)
+        editor.on('object:modified', save)
+        editor.on('object:removed', save)
+
+        // Interactive planner checkboxes and water/habit tracker cells.
+        editor.on('mouse:down', (event) => {
+          const target = event.target
+          if (!target || !target.plannerToggle) return
+
+          if (target.text.startsWith('□ ')) {
+            target.set('text', `☑ ${target.text.slice(2)}`)
+          } else if (target.text.startsWith('☑ ')) {
+            target.set('text', `□ ${target.text.slice(2)}`)
+          } else {
+            target.set('text', target.text === '□' ? '☑' : '□')
+          }
+
+          target.set(
+            'fill',
+            target.text.startsWith('☑') ? '#c77c9c' : '#b87891'
+          )
+
+          editor.requestRenderAll()
+          save()
+        })
+      } catch (error) {
+        console.error('Could not initialize diary page:', error)
+      }
+    }
+
+    initialize()
+
+    return () => {
+      clearTimeout(saveTimer)
+
+      if (!skipCurrentCleanupSave.current) {
+        const savedData = JSON.stringify(editor.toJSON())
+
+        saveDiaryPageToDB(currentPage, savedData).catch((error) => {
+          console.error('Could not save diary page:', error)
+        })
+      }
+
+      skipCurrentCleanupSave.current = false
+      fabricCanvas.current = null
+      editor.dispose()
+    }
+  }, [isOpen, currentPage])
+
+  // PAGE-SIDE HELPERS AND PAPER TEMPLATES
+
+  const getSideLeft = (side = activeSide) =>
+    side === 'left' ? 0 : 600
+
+  const applyPaperTemplate = async (template, color = paperColor) => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const side = activeSide
+    const left = getSideLeft(side)
+    // Remove old background objects from both pages
+    const oldBackgrounds = editor.getObjects().filter(
+      (object) =>
+        object.type === 'rect' &&
+        object.isPageBackground !== true
+    )
+
+    oldBackgrounds.forEach((object) => {
+      editor.remove(object)
+    })
+    // Remove previous background objects from this page only
+
+
+    // Create a full-page background
+    const background = new Rect({
+      left: left,
+      top: 0,
+      width: 600,
+      height: 600,
+
+      originX: 'left',
+      originY: 'top',
+
+      fill: color,
+      stroke: 'transparent',
+      strokeWidth: 0,
+
+      selectable: false,
+      evented: false,
+      hasControls: false,
+      hasBorders: false,
+
+      lockMovementX: true,
+      lockMovementY: true,
+      lockScalingX: true,
+      lockScalingY: true,
+      lockRotation: true,
+
+      isPageBackground: true,
+      pageSide: side,
+    })
+
+    editor.add(background)
+    editor.sendObjectToBack(background)
+
+    // Add paper lines
+    const addLine = (x1, y1, x2, y2, stroke, opacity = 0.8) => {
+      const line = new Line(
+        [x1, y1, x2, y2],
+        {
+          stroke,
+          opacity,
+          strokeWidth: 1,
+
+          selectable: false,
+          evented: false,
+
+          lockMovementX: true,
+          lockMovementY: true,
+
+          isPageBackground: true,
+          pageSide: side,
+        }
+      )
+
+      editor.add(line)
+      editor.sendObjectToBack(line)
+    }
+
+    if (template === 'lined' || template === 'planner') {
+      for (let y = 42; y < 590; y += 28) {
+        addLine(left + 12, y, left + 588, y, '#e7cbd4')
+      }
+    }
+
+    if (template === 'grid') {
+      for (let x = 20; x < 600; x += 25) {
+        addLine(left + x, 0, left + x, 600, '#ead8dd', 0.55)
+      }
+
+      for (let y = 20; y < 600; y += 25) {
+        addLine(left, y, left + 600, y, '#ead8dd', 0.55)
+      }
+    }
+
+    if (template === 'dotted') {
+      for (let x = 22; x < 600; x += 22) {
+        for (let y = 22; y < 600; y += 22) {
+          const dot = new Rect({
+            left: left + x,
+            top: y,
+            width: 2,
+            height: 2,
+            fill: '#dcbac6',
+
+            selectable: false,
+            evented: false,
+
+            isPageBackground: true,
+            pageSide: side,
+          })
+
+          editor.add(dot)
+          editor.sendObjectToBack(dot)
+        }
+      }
+    }
+
+    if (template === 'margin') {
+      addLine(left + 48, 0, left + 48, 600, '#e6aebd')
+
+      for (let y = 42; y < 590; y += 28) {
+        addLine(left + 12, y, left + 588, y, '#ead8dd')
+      }
+    }
+
+    // Keep all background objects behind photos, stickers and text
+    const backgrounds = editor.getObjects().filter(
+      (object) =>
+        object.isPageBackground &&
+        object.pageSide === side
+    )
+
+    backgrounds.reverse().forEach((object) => {
+      editor.sendObjectToBack(object)
+    })
+
+    editor.discardActiveObject()
+    editor.requestRenderAll()
+
+    setPaperTemplate(template)
+    setPaperColor(color)
+
+    localStorage.setItem(
+      getDesignStorageKey(currentPageRef.current, side),
+      JSON.stringify({ template, color })
+    )
+
+    await saveDiaryPageToDB(
+      currentPageRef.current,
+      JSON.stringify(editor.toJSON())
+    )
+  }
+
+  const selectSide = (side) => {
+    setActiveSide(side)
+
+    const savedDesign = localStorage.getItem(
+      getDesignStorageKey(currentPageRef.current, side)
+    )
+
+    if (savedDesign) {
+      try {
+        const design = JSON.parse(savedDesign)
+        setPaperTemplate(design.template || 'plain')
+        setPaperColor(design.color || '#fffafa')
+      } catch {
+        setPaperTemplate('plain')
+        setPaperColor('#fffafa')
+      }
+    } else {
+      setPaperTemplate('plain')
+      setPaperColor('#fffafa')
+    }
+  }
+
+  const addPlannerText = (text, x, y, options = {}) => {
+    const editor = fabricCanvas.current
+    if (!editor) return null
+
+    const object = new IText(text, {
+      left: x,
+      top: y,
+      fontFamily: options.fontFamily || 'Cormorant Garamond',
+      fontSize: options.fontSize || 23,
+      fill: options.fill || '#9f657c',
+      fontWeight: options.fontWeight || 'normal',
+      selectable: true,
+      editable: true,
+      ...options,
+    })
+
+    editor.add(object)
+    return object
+  }
+  const addPlanner = (type = plannerType) => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const left = getSideLeft(activeSide) + 38
+    const top = 38
+    const titleStyle = {
+      fontSize: 30,
+      fill: '#c77c9c',
+      fontWeight: 'bold',
+    }
+
+    const addToggle = (label, x, y, size = 22) => {
+      const box = new IText('□', {
+        left: x,
+        top: y,
+        fontFamily: 'Arial',
+        fontSize: size,
+        fill: '#b87891',
+        plannerToggle: true,
+        plannerType: type,
+        plannerSide: activeSide,
+        selectable: false,
+        evented: true,
+      })
+
+      editor.add(box)
+
+      if (label) {
+        addPlannerText(label, x + 30, y + 1, {
+          fontSize: 20,
+          fill: '#9f657c',
+        })
+      }
+    }
+
+    if (type === 'todo') {
+      addPlannerText('TO-DO LIST', left, top, titleStyle)
+
+      addPlannerText(
+        'Date: __________________',
+        left,
+        top + 48,
+        { fontSize: 18 }
+      )
+
+      for (let i = 0; i < 8; i++) {
+        addToggle(
+          'Write a task...',
+          left,
+          top + 92 + i * 48
+        )
+      }
+
+    } else if (type === 'water') {
+      addPlannerText('WATER TRACKER', left, top, titleStyle)
+
+      addPlannerText(
+        'Daily goal: 8 glasses',
+        left,
+        top + 50,
+        { fontSize: 21 }
+      )
+
+      for (let i = 0; i < 8; i++) {
+        const x = left + (i % 4) * 118
+        const y = top + 115 + Math.floor(i / 4) * 105
+
+        const glass = new IText('□', {
+          left: x,
+          top: y,
+          fontFamily: 'Arial',
+          fontSize: 48,
+          fill: '#8fb9c8',
+          plannerToggle: true,
+          plannerType: type,
+          plannerSide: activeSide,
+          selectable: false,
+          evented: true,
+        })
+
+        editor.add(glass)
+
+        addPlannerText(
+          `${i + 1}`,
+          x + 15,
+          y + 53,
+          { fontSize: 16, fill: '#8fb9c8' }
+        )
+      }
+
+    } else if (type === 'habit') {
+      addPlannerText('HABIT TRACKER', left, top, titleStyle)
+
+      addPlannerText(
+        'Habit',
+        left,
+        top + 54,
+        { fontSize: 18, fontWeight: 'bold' }
+      )
+
+      const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
+
+      days.forEach((day, i) => {
+        addPlannerText(
+          day,
+          left + 190 + i * 45,
+          top + 54,
+          { fontSize: 17 }
+        )
+      })
+
+      for (let row = 0; row < 6; row++) {
+        addPlannerText(
+          'My habit',
+          left,
+          top + 95 + row * 55,
+          { fontSize: 18 }
+        )
+
+        for (let col = 0; col < 7; col++) {
+          const cell = new IText('□', {
+            left: left + 190 + col * 45,
+            top: top + 92 + row * 55,
+            fontFamily: 'Arial',
+            fontSize: 22,
+            fill: '#b87891',
+            plannerToggle: true,
+            plannerType: type,
+            plannerSide: activeSide,
+            selectable: false,
+            evented: true,
+          })
+
+          editor.add(cell)
+        }
+      }
+
+    } else if (type === 'mood') {
+      addPlannerText('MOOD TRACKER', left, top, titleStyle)
+
+      addPlannerText(
+        'How am I feeling today?',
+        left,
+        top + 55,
+        { fontSize: 21 }
+      )
+
+        ;[
+          'Happy  ♡',
+          'Calm  ✿',
+          'Tired  ☁',
+          'Anxious  ☆',
+          'Sad  ♧',
+          'Excited  ✧',
+        ].forEach((mood, i) => {
+          const choice = new IText(`□ ${mood}`, {
+            left: left + (i % 2) * 245,
+            top: top + 115 + Math.floor(i / 2) * 90,
+            fontFamily: 'Cormorant Garamond',
+            fontSize: 23,
+            fill: '#b87891',
+            backgroundColor: '#fff0f5',
+            padding: 8,
+            plannerToggle: true,
+            plannerType: type,
+            plannerSide: activeSide,
+            selectable: false,
+            evented: true,
+          })
+
+          editor.add(choice)
+        })
+
+      addPlannerText(
+        'Notes:',
+        left,
+        top + 405,
+        { fontSize: 20 }
+      )
+
+      addPlannerText(
+        'Write how your day went...',
+        left,
+        top + 445,
+        { fontSize: 18, fill: '#b87891' }
+      )
+
+    } else if (type === 'goals') {
+      addPlannerText('MY GOALS', left, top, titleStyle)
+
+      for (let i = 0; i < 5; i++) {
+        addPlannerText(
+          `${i + 1}. My goal:`,
+          left,
+          top + 75 + i * 88,
+          { fontSize: 21 }
+        )
+
+        addPlannerText(
+          'Progress: ________',
+          left + 20,
+          top + 108 + i * 88,
+          { fontSize: 17, fill: '#b87891' }
+        )
+      }
+
+    } else if (type === 'calendar') {
+      const now = new Date()
+
+      const month = now.toLocaleString('en-US', {
+        month: 'long',
+        year: 'numeric',
+      })
+
+      addPlannerText(
+        month.toUpperCase(),
+        left,
+        top,
+        titleStyle
+      )
+
+      const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
+
+      days.forEach((day, i) => {
+        addPlannerText(
+          day,
+          left + i * 73,
+          top + 65,
+          { fontSize: 18, fontWeight: 'bold' }
+        )
+      })
+
+      const firstDay = (
+        new Date(now.getFullYear(), now.getMonth(), 1).getDay() + 6
+      ) % 7
+
+      const totalDays = new Date(
+        now.getFullYear(),
+        now.getMonth() + 1,
+        0
+      ).getDate()
+
+      for (let day = 1; day <= totalDays; day++) {
+        const index = firstDay + day - 1
+
+        addPlannerText(
+          String(day),
+          left + (index % 7) * 73,
+          top + 105 + Math.floor(index / 7) * 65,
+          { fontSize: 19 }
+        )
+      }
+
+      addPlannerText(
+        'Important dates / notes:',
+        left,
+        top + 465,
+        { fontSize: 18 }
+      )
+    }
+
+    editor.requestRenderAll()
+
+    saveDiaryPageToDB(
+      currentPageRef.current,
+      JSON.stringify(editor.toJSON())
+    ).catch((error) => {
+      console.error('Could not save diary page:', error)
+    })
+  }
+
+  // ADD TEXT
+  const addText = () => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const text = new IText('Write your thoughts...', {
+      left: getSideLeft() + 120,
+      top: 120,
+      fontFamily,
+      fontSize: 32,
+      fill: '#ffb5c5',
+      editable: true,
+    })
+
+    editor.add(text)
+    editor.setActiveObject(text)
+    editor.requestRenderAll()
+  }
+
+  // ADD BUILT-IN STICKER
+
+  const addSticker = (symbol) => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const sticker = new IText(symbol, {
+      left: getSideLeft() + 80 + Math.random() * 350,
+      top: 150 + Math.random() * 300,
+      fontFamily: 'Arial',
+      fontSize: 65,
+      fill: '#ffb5c5',
+    })
+
+    editor.add(sticker)
+    editor.setActiveObject(sticker)
+    editor.requestRenderAll()
+  }
+
+  // ADD IMAGE
+
+  const addImageToCanvas = async (source, maxWidth = 350) => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const image = await FabricImage.fromURL(source)
+
+    image.set({
+      left: getSideLeft() + 100,
+      top: 100,
+      cornerStyle: 'circle',
+      transparentCorners: false,
+    })
+
+    image.scaleToWidth(
+      Math.min(maxWidth, image.width || maxWidth)
+    )
+
+    editor.add(image)
+    editor.setActiveObject(image)
+    editor.requestRenderAll()
+  }
+  // PASTE IMAGE FROM CLIPBOARD
+  useEffect(() => {
+    const handlePaste = async (event) => {
+      const editor = fabricCanvas.current
+      if (!editor || !isOpen) return
+
+      const items = event.clipboardData?.items
+      if (!items) return
+
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          event.preventDefault()
+
+          const file = item.getAsFile()
+          if (!file) return
+
+          const reader = new FileReader()
+
+          reader.onload = async () => {
+            await addImageToCanvas(reader.result, 350)
+          }
+
+          reader.readAsDataURL(file)
+          return
+        }
+      }
+    }
+
+    window.addEventListener('paste', handlePaste)
+
+    return () => {
+      window.removeEventListener('paste', handlePaste)
+    }
+  }, [isOpen])
+  // UPLOAD PHOTO
+
+  const uploadPhoto = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    if (!file.type.startsWith('image/')) {
+      alert('Please select an image file.')
+      event.target.value = ''
+      return
+    }
+
+    const reader = new FileReader()
+
+    reader.onload = async () => {
+      try {
+        await addImageToCanvas(reader.result, 350)
+      } catch (error) {
+        console.error(error)
+        alert('Could not upload image.')
+      }
+    }
+
+    reader.onerror = () => {
+      alert('Could not read this image.')
+    }
+
+    reader.readAsDataURL(file)
+    event.target.value = ''
+  }
+
+  // UPLOAD STICKER
+
+  const uploadSticker = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      alert('Please select a PNG, JPG or WEBP image.')
+      event.target.value = ''
+      return
+    }
+
+    const reader = new FileReader()
+
+    reader.onload = async () => {
+      try {
+        const stickerRecord = {
+          id: globalThis.crypto?.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+
+          name: file.name,
+          src: reader.result,
+          category: stickerCategory,
+          createdAt: Date.now(),
+        }
+
+        await saveStickerToLibrary(stickerRecord)
+
+        setCustomStickers((current) => [
+          stickerRecord,
+          ...current
+        ])
+
+        await addImageToCanvas(stickerRecord.src, 180)
+
+      } catch (error) {
+        console.error(error)
+        alert('Could not save this sticker. Please try a smaller image.')
+      }
+    }
+
+    reader.onerror = () => {
+      alert('Could not read this sticker.')
+    }
+
+    reader.readAsDataURL(file)
+    event.target.value = ''
+  }
+
+  // ADD SAVED STICKER TO PAGE
+
+  const addLibrarySticker = async (sticker) => {
+    try {
+      await addImageToCanvas(sticker.src, 180)
+    } catch (error) {
+      console.error(error)
+      alert('Could not add this sticker to the page.')
+    }
+  }
+
+  // DELETE STICKER FROM LIBRARY
+
+  const removeLibrarySticker = async (event, stickerId) => {
+    event.stopPropagation()
+
+    const confirmed = window.confirm(
+      'Remove this sticker from your library?'
+    )
+
+    if (!confirmed) return
+
+    try {
+      await deleteStickerFromLibrary(stickerId)
+
+      setCustomStickers((current) =>
+        current.filter((sticker) => sticker.id !== stickerId)
+      )
+
+    } catch (error) {
+      console.error(error)
+      alert('Could not delete this sticker.')
+    }
+  }
+
+  // DELETE SELECTED OBJECT
+
+  // DELETE SELECTED OBJECT
+
+  const deleteSelected = () => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const selectedObjects = editor.getActiveObjects()
+
+    if (!selectedObjects || selectedObjects.length === 0) {
+      return
+    }
+
+    selectedObjects.forEach((object) => {
+      if (!object.isPageBackground) {
+        editor.remove(object)
+      }
+    })
+
+    editor.discardActiveObject()
+    editor.requestRenderAll()
+
+    saveDiaryPageToDB(
+      currentPageRef.current,
+      JSON.stringify(editor.toJSON())
+      ).catch((error) => {
+        console.error('Could not save diary page:', error)
+      })
+    }
+  
+    // DELETE KEYBOARD SHORTCUT
+  
+    useEffect(() => {
+      if (!isOpen) return
+
+      const handleDeleteKey = (event) => {
+        if (event.key !== 'Delete' && event.key !== 'Backspace') {
+          return
+        }
+
+        const target = event.target
+
+        // Do not delete while typing in an input or text editor.
+        if (
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable
+        ) {
+          return
+        }
+
+        const editor = fabricCanvas.current
+        if (!editor) return
+
+        const activeObject = editor.getActiveObject()
+
+        // Allow normal text editing.
+        if (activeObject?.isEditing) return
+
+        event.preventDefault()
+        deleteSelected()
+      }
+
+      window.addEventListener('keydown', handleDeleteKey)
+
+      return () => {
+        window.removeEventListener('keydown', handleDeleteKey)
+      }
+    }, [isOpen])
+    // SAVE DIARY
+
+    const saveDiary = async () => {
+      const editor = fabricCanvas.current
+      if (!editor) return
+
+      try {
+        const savedData = JSON.stringify(editor.toJSON())
+
+        await saveDiaryPageToDB(currentPageRef.current, savedData)
+
+        alert(`Page ${currentPageRef.current} has been saved!`)
+      } catch (error) {
+        console.error('Could not save diary:', error)
+        alert('Could not save this page. Please try again.')
+      }
+    }
+
+    // PAGE NAVIGATION
+
+    const saveCurrentPage = async () => {
+      const editor = fabricCanvas.current
+      if (!editor) return
+
+      const savedData = JSON.stringify(editor.toJSON())
+
+      await saveDiaryPageToDB(
+        currentPageRef.current,
+        savedData
+      )
+
+      const thumbnail = await createPageThumbnail(savedData)
+
+      setPagePreviews((current) => ({
+        ...current,
+        [currentPageRef.current]: thumbnail,
+      }))
+    }
+
+    const goToPage = async (page) => {
+      if (
+        page < 1 ||
+        page > pageCountRef.current ||
+        page === currentPageRef.current
+      ) return
+
+      await saveCurrentPage()
+      setCurrentPage(page)
+    }
+    // ADD NEW PAGE
+
+    const addNewPage = async () => {
+      await saveCurrentPage()
+
+      const newPage = pageCountRef.current + 1
+
+      setPageCount(newPage)
+      setCurrentPage(newPage)
+    }
+
+    // DELETE CURRENT PAGE
+
+    const deleteCurrentPage = async () => {
+      if (pageCountRef.current <= 1) {
+        alert('Your diary must have at least one double-page spread.')
+        return
+      }
+
+      const confirmed = window.confirm(
+        `Delete double-page spread ${currentPageRef.current}? This cannot be undone.`
+      )
+
+      if (!confirmed) return
+
+      const deletedPage = currentPageRef.current
+      const oldCount = pageCountRef.current
+
+      skipCurrentCleanupSave.current = true
+
+      try {
+        for (let page = deletedPage; page < oldCount; page += 1) {
+          const nextPageData = await getDiaryPageFromDB(page + 1)
+
+          if (nextPageData) {
+            await saveDiaryPageToDB(page, nextPageData)
+          }
+        }
+
+        const db = await openDiaryDatabase()
+
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(DIARY_STORE_NAME, 'readwrite')
+
+          transaction.objectStore(DIARY_STORE_NAME).delete(oldCount)
+
+          transaction.oncomplete = resolve
+          transaction.onerror = () => reject(transaction.error)
+        })
+
+        db.close()
+
+        const newCount = oldCount - 1
+        const destinationPage = Math.min(deletedPage, newCount)
+
+        setPageCount(newCount)
+        setCurrentPage(destinationPage)
+      } catch (error) {
+        console.error('Could not delete diary page:', error)
+        alert('The page could not be deleted. Please try again.')
+        skipCurrentCleanupSave.current = false
+      }
+    }
+    // EXPORT PNG
+
+    const exportDiary = () => {
+      const editor = fabricCanvas.current
+      if (!editor) return
+
+      const link = document.createElement('a')
+
+      link.download = `dear-diary-page-${currentPage}.png`
+
+      link.href = editor.toDataURL({
+        format: 'png',
+        multiplier: 3,
+      })
+
+      link.click()
+    }
+
+    // CHANGE FONT
+
+    const changeFont = (font) => {
+      setFontFamily(font)
+
+      const editor = fabricCanvas.current
+      const selected = editor?.getActiveObject()
+
+      if (selected && selected.type === 'i-text') {
+        selected.set('fontFamily', font)
+        editor.requestRenderAll()
+      }
+    }
+
+    // TEXT FORMATTING
+
+    const updateSelectedText = (properties) => {
+      const editor = fabricCanvas.current
+      const selected = editor?.getActiveObject()
+
+      if (selected && selected.type === 'i-text') {
+        selected.set(properties)
+        editor.requestRenderAll()
+      }
+    }
+
+    const changeTextColor = (color) => {
+      updateSelectedText({ fill: color })
+    }
+
+    const changeFontSize = (size) => {
+      updateSelectedText({ fontSize: Number(size) })
+    }
+
+    const toggleBold = () => {
+      const editor = fabricCanvas.current
+      const selected = editor?.getActiveObject()
+
+      if (selected && selected.type === 'i-text') {
+        selected.set({
+          fontWeight: selected.fontWeight === 'bold'
+            ? 'normal'
+            : 'bold'
+        })
+
+        editor.requestRenderAll()
+      }
+    }
+
+    const toggleItalic = () => {
+      const editor = fabricCanvas.current
+      const selected = editor?.getActiveObject()
+
+      if (selected && selected.type === 'i-text') {
+        selected.set({
+          fontStyle: selected.fontStyle === 'italic'
+            ? 'normal'
+            : 'italic'
+        })
+
+        editor.requestRenderAll()
+      }
+    }
+
+    const toggleUnderline = () => {
+      const editor = fabricCanvas.current
+      const selected = editor?.getActiveObject()
+
+      if (selected && selected.type === 'i-text') {
+        selected.set({
+          underline: !selected.underline
+        })
+
+        editor.requestRenderAll()
+      }
+    }
+
+    const changeTextAlign = (alignment) => {
+      updateSelectedText({
+        textAlign: alignment
+      })
+    }
+
+    // FILTER STICKERS
+
+    const visibleStickers = libraryCategory === 'All'
+      ? customStickers
+      : customStickers.filter(
+        (sticker) => sticker.category === libraryCategory
+      )
+
+    return (
+      <main className="app">
+
+        {!isOpen ? (
+
+          /* WELCOME SCREEN */
+
+          <section className="welcome">
+
+            <div className="decorative-bow">୨୧</div>
+
+            <div className="small-label">
+              A LITTLE PLACE JUST FOR YOU
+            </div>
+
+            <h1>Dear Diary</h1>
+
+            <p className="subtitle">
+              Your thoughts, your memories, your little world.
+            </p>
+
+            <div className="diary-cover">
+
+              <div className="cover-border">
+
+                <span className="cover-bow">୨୧</span>
+
+                <div className="cover-title">
+                  Dear Diary
+                </div>
+
+                <div className="cover-subtitle">
+                  a collection of little moments
+                </div>
+
+                <div className="cover-flower">
+                  ✿
+                </div>
+
+              </div>
+
+            </div>
+
+            <div className="login">
+
+              <label>YOUR PRIVATE DIARY</label>
+
+              <input
+                type="password"
+                placeholder="Enter your password..."
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && password.trim()) {
+                    setIsOpen(true)
+                  }
+                }}
+              />
+
+              <button
+                onClick={() => {
+                  if (password.trim()) setIsOpen(true)
+                }}
+              >
+                Open my diary ♡
+              </button>
+
+            </div>
+
+            <footer>
+              MADE WITH LOVE, JUST FOR YOU
+            </footer>
+
+          </section>
+
+        ) : (
+
+          /* DIARY EDITOR */
+
+          <section className="editor">
+
+            <header className="editor-header">
+
+              <div className="editor-brand">
+                Dear Diary <span>୨୧</span>
+              </div>
+
+              <div className="header-actions">
+
+                <button onClick={saveDiary}>
+                  Save
+                </button>
+
+                <button onClick={exportDiary}>
+                  Export PNG
+                </button>
+
+                <button onClick={() => setIsOpen(false)}>
+                  Close
+                </button>
+
+              </div>
+
+            </header>
+
+            <div className="editor-workspace">
+
+              {/* TOOL PANEL */}
+
+              <aside className="tool-sidebar">
+
+                <h3>MY LITTLE TOOLS</h3>
+
+                <button
+                  onClick={() => fileInput.current?.click()}
+                >
+                  ♡ Add Photo
+                </button>
+
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={uploadPhoto}
+                />
+
+                <div className="sticker-upload-box">
+
+                  <label htmlFor="sticker-category">
+                    STICKER CATEGORY
+                  </label>
+
+                  <select
+                    id="sticker-category"
+                    value={stickerCategory}
+                    onChange={(e) => setStickerCategory(e.target.value)}
+                  >
+                    <option value="Coquette">Coquette</option>
+                    <option value="Bows">Bows</option>
+                    <option value="Flowers">Flowers</option>
+                    <option value="Hearts">Hearts</option>
+                    <option value="Vintage">Vintage</option>
+                    <option value="Aesthetic">Aesthetic</option>
+                  </select>
+
+                  <button
+                    onClick={() => stickerInput.current?.click()}
+                  >
+                    ♡ Upload Sticker
+                  </button>
+
+                  <input
+                    ref={stickerInput}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={uploadSticker}
+                  />
+
+                </div>
+
+                <button onClick={addText}>
+                  Aa Add Text
+                </button>
+
+                <div className="tool-divider" />
+
+                <h3>STICKERS</h3>
+
+                <div className="sticker-grid">
+
+                  {[
+                    '୨୧',
+                    '♡',
+                    '✿',
+                    '☆',
+                    '☁',
+                    '❀',
+                    '♥',
+                    '✧'
+                  ].map((symbol, index) => (
+
+                    <button
+                      key={index}
+                      className="sticker-button"
+                      onClick={() => addSticker(symbol)}
+                    >
+                      {symbol}
+                    </button>
+
+                  ))}
+
+                </div>
+
+                <div className="tool-divider" />
+
+                <h3>MY STICKER LIBRARY</h3>
+
+                <select
+                  className="library-category-select"
+                  value={libraryCategory}
+                  onChange={(e) => setLibraryCategory(e.target.value)}
+                >
+                  <option value="All">All stickers</option>
+                  <option value="Coquette">Coquette</option>
+                  <option value="Bows">Bows</option>
+                  <option value="Flowers">Flowers</option>
+                  <option value="Hearts">Hearts</option>
+                  <option value="Vintage">Vintage</option>
+                  <option value="Aesthetic">Aesthetic</option>
+                </select>
+
+                {visibleStickers.length === 0 ? (
+
+                  <p className="empty-sticker-library">
+                    Your collection is empty. Upload your first sticker!
+                  </p>
+
+                ) : (
+
+                  <div className="custom-sticker-grid">
+
+                    {visibleStickers.map((sticker) => (
+
+                      <div
+                        className="custom-sticker-item"
+                        key={sticker.id}
+                      >
+
+                        <button
+                          className="custom-sticker-add"
+                          title={`Add ${sticker.name} to your page`}
+                          onClick={() => addLibrarySticker(sticker)}
+                        >
+                          <img
+                            src={sticker.src}
+                            alt={sticker.name}
+                          />
+                        </button>
+
+                        <button
+                          className="custom-sticker-delete"
+                          title="Remove from library"
+                          onClick={(event) =>
+                            removeLibrarySticker(event, sticker.id)
+                          }
+                        >
+                          ×
+                        </button>
+
+                      </div>
+
+                    ))}
+
+                  </div>
+
+                )}
+
+                <div className="tool-divider" />
+
+                <h3>TEXT STYLE</h3>
+
+                <select
+                  value={fontFamily}
+                  onChange={(e) => changeFont(e.target.value)}
+                >
+
+                  <option value="Cormorant Garamond">Cormorant Garamond</option>
+                  <option value="Playfair Display">Playfair Display</option>
+                  <option value="Lora">Lora</option>
+                  <option value="Libre Baskerville">Libre Baskerville</option>
+                  <option value="Great Vibes">Great Vibes</option>
+                  <option value="Parisienne">Parisienne</option>
+                  <option value="Sacramento">Sacramento</option>
+                  <option value="Dancing Script">Dancing Script</option>
+                  <option value="Cinzel">Cinzel</option>
+                  <option value="Georgia">Georgia</option>
+                  <option value="Arial">Arial</option>
+                  <option value="Anastasia Script">Anastasia Script</option>
+
+                </select>
+
+                <div className="text-controls">
+
+                  <label>FONT COLOR</label>
+
+                  <input
+                    type="color"
+                    defaultValue="#ffb5c5"
+                    onChange={(e) => changeTextColor(e.target.value)}
+                  />
+
+                  <label>FONT SIZE</label>
+
+                  <input
+                    type="range"
+                    min="12"
+                    max="100"
+                    defaultValue="32"
+                    onChange={(e) => changeFontSize(e.target.value)}
+                  />
+
+                  <div className="text-format-buttons">
+
+                    <button onClick={toggleBold}>
+                      <b>B</b>
+                    </button>
+
+                    <button onClick={toggleItalic}>
+                      <i>I</i>
+                    </button>
+
+                    <button onClick={toggleUnderline}>
+                      <u>U</u>
+                    </button>
+
+                  </div>
+
+                  <label>TEXT ALIGNMENT</label>
+
+                  <div className="text-format-buttons">
+
+                    <button onClick={() => changeTextAlign('left')}>
+                      ☰
+                    </button>
+
+                    <button onClick={() => changeTextAlign('center')}>
+                      ≡
+                    </button>
+
+                    <button onClick={() => changeTextAlign('right')}>
+                      ☷
+                    </button>
+
+                  </div>
+
+                </div>
+
+                <div className="tool-divider" />
+
+                <button onClick={deleteSelected}>
+                  Delete Selected
+                </button>
+                <div className="tool-divider" />
+
+
+                <div className="tool-divider" />
+
+                <h3>PLANNER TEMPLATES</h3>
+
+                <label>CHOOSE A TEMPLATE</label>
+
+                <select
+                  value={plannerType}
+                  onChange={(e) => setPlannerType(e.target.value)}
+                >
+                  <option value="todo">To-Do List</option>
+                  <option value="water">Water Tracker</option>
+                  <option value="habit">Habit Tracker</option>
+                  <option value="mood">Mood Tracker</option>
+                  <option value="goals">Goals</option>
+                  <option value="calendar">Monthly Calendar</option>
+                </select>
+
+                <button onClick={() => addPlanner()}>
+                  Add Planner to {activeSide === 'left' ? 'Left' : 'Right'} Page
+                </button>
+
+                <p className="canvas-hint">
+                  Planner templates are added only to the selected page.
+                  You can edit the text and interact with the checkboxes.
+                </p>
+
+              </aside>
+
+              {/* NOTEBOOK CANVAS */}
+
+              <div className="canvas-area">
+
+                <div className="book-container page-turn-animation" key={currentPage}>
+                  <canvas ref={canvasElement} />
+                  <div className="book-gutter" />
+                </div>
+
+                <div className="canvas-hint">
+                  Select an object to move, resize, rotate or edit it.
+                  Your diary saves each spread separately.
+                </div>
+
+                {/* PAGE NAVIGATION */}
+
+                <div className="page-navigation">
+
+                  <button
+                    onClick={() => goToPage(currentPage - 1)}
+                    disabled={currentPage <= 1}
+                  >
+                    Previous
+                  </button>
+
+                  <span>
+                    Pages {currentPage * 2 - 1} – {currentPage * 2}
+                  </span>
+
+                  <button onClick={addNewPage}>
+                    + New Page
+                  </button>
+
+                  <button
+                    onClick={() => goToPage(currentPage + 1)}
+                    disabled={currentPage >= pageCount}
+                  >
+                    Next
+                  </button>
+
+                  <button onClick={deleteCurrentPage}>
+                    Delete Page
+                  </button>
+
+                </div>
+
+                {/* PAGE OVERVIEW */}
+
+                <div className="page-overview">
+
+
+
+                </div>
+
+              </div>
+
+            </div>
+
+          </section>
+
+        )}
+
+</main>
+  )
+}
+
+export default App
