@@ -1,5 +1,17 @@
 import { useState, useEffect, useRef } from 'react'
-import { Canvas, StaticCanvas, FabricImage, IText, Rect, Line, FabricObject } from 'fabric'
+import {
+  Canvas,
+  StaticCanvas,
+  FabricImage,
+  IText,
+  Rect,
+  Line,
+  FabricObject,
+  Circle,
+  Triangle,
+  Polygon,
+  Path,
+} from 'fabric'
 import './App.css'
 
 const STORAGE_KEY = 'dear-diary-pages-count'
@@ -18,8 +30,8 @@ const createPageThumbnail = async (savedData) => {
   const element = document.createElement('canvas')
 
   const previewCanvas = new StaticCanvas(element, {
-    width: 1200,
-    height: 600,
+    width: BOOK_WIDTH,
+    height: BOOK_HEIGHT,
     backgroundColor: '#fffafa',
   })
 
@@ -186,8 +198,8 @@ const deleteStickerFromLibrary = async (id) => {
     }
   })
 }
-
-function App() {
+function App()
+ {
   const [password, setPassword] = useState('')
   const [isOpen, setIsOpen] = useState(false)
 
@@ -197,12 +209,18 @@ function App() {
   })
 
   const [currentPage, setCurrentPage] = useState(1)
+  const [pageWidth, setPageWidth] = useState(600)
+const [pageHeight, setPageHeight] = useState(600)
   const [activeSide, setActiveSide] = useState('left')
   const [paperColor, setPaperColor] = useState('#fffafa')
   const [paperTemplate, setPaperTemplate] = useState('plain')
   const [plannerType, setPlannerType] = useState('todo')
   const [pagePreviews, setPagePreviews] = useState({})
   const [fontFamily, setFontFamily] = useState('Cormorant Garamond')
+  const [selectedImage, setSelectedImage] = useState(null)
+  const [cropEditor, setCropEditor] = useState(null)
+  const [cropZoom, setCropZoom] = useState(1)
+const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
 
   const [customStickers, setCustomStickers] = useState([])
   const [stickerCategory, setStickerCategory] = useState('Coquette')
@@ -287,8 +305,8 @@ function App() {
     if (!isOpen || !canvasElement.current) return
 
     const editor = new Canvas(canvasElement.current, {
-      width: BOOK_WIDTH,
-      height: BOOK_HEIGHT,
+      width: pageWidth * 2,
+      height: pageHeight,
       backgroundColor: '#fffafa',
       selection: true,
       preserveObjectStacking: true,
@@ -356,6 +374,18 @@ function App() {
         editor.on('object:added', save)
         editor.on('object:modified', save)
         editor.on('object:removed', save)
+        // Track selected images for the crop tool.
+const updateSelectedImage = (event) => {
+  const selected = event.selected?.[0] || editor.getActiveObject()
+
+  setSelectedImage(
+    selected instanceof FabricImage ? selected : null
+  )
+}
+
+editor.on('selection:created', updateSelectedImage)
+editor.on('selection:updated', updateSelectedImage)
+editor.on('selection:cleared', () => setSelectedImage(null))
 
         // Interactive planner checkboxes and water/habit tracker cells.
         editor.on('mouse:down', (event) => {
@@ -400,12 +430,12 @@ function App() {
       fabricCanvas.current = null
       editor.dispose()
     }
-  }, [isOpen, currentPage])
+  }, [isOpen, currentPage, pageWidth, pageHeight])
 
   // PAGE-SIDE HELPERS AND PAPER TEMPLATES
 
   const getSideLeft = (side = activeSide) =>
-    side === 'left' ? 0 : 600
+  side === 'left' ? 0 : pageWidth
 
   const applyPaperTemplate = async (template, color = paperColor) => {
     const editor = fabricCanvas.current
@@ -430,9 +460,8 @@ function App() {
     const background = new Rect({
       left: left,
       top: 0,
-      width: 600,
-      height: 600,
-
+      width: pageWidth,
+      height: pageHeight,
       originX: 'left',
       originY: 'top',
 
@@ -483,24 +512,24 @@ function App() {
     }
 
     if (template === 'lined' || template === 'planner') {
-      for (let y = 42; y < 590; y += 28) {
-        addLine(left + 12, y, left + 588, y, '#e7cbd4')
+      for (let y = 42; y < pageHeight - 10; y += 28) {
+        addLine(left + 12, y, left + pageWidth - 12, y, '#e7cbd4')
       }
     }
 
     if (template === 'grid') {
-      for (let x = 20; x < 600; x += 25) {
-        addLine(left + x, 0, left + x, 600, '#ead8dd', 0.55)
+      for (let x = 20; x < pageWidth; x += 25) {
+        addLine(left + x, 0, left + x, pageHeight, '#ead8dd', 0.55)
       }
-
-      for (let y = 20; y < 600; y += 25) {
-        addLine(left, y, left + 600, y, '#ead8dd', 0.55)
+      
+      for (let y = 20; y < pageHeight; y += 25) {
+        addLine(left, y, left + pageWidth, y, '#ead8dd', 0.55)
       }
     }
 
     if (template === 'dotted') {
-      for (let x = 22; x < 600; x += 22) {
-        for (let y = 22; y < 600; y += 22) {
+      for (let x = 22; x < pageWidth; x += 22) {
+        for (let y = 22; y < pageHeight; y += 22) {
           const dot = new Rect({
             left: left + x,
             top: y,
@@ -522,10 +551,10 @@ function App() {
     }
 
     if (template === 'margin') {
-      addLine(left + 48, 0, left + 48, 600, '#e6aebd')
-
-      for (let y = 42; y < 590; y += 28) {
-        addLine(left + 12, y, left + 588, y, '#ead8dd')
+      addLine(left + 48, 0, left + 48, pageHeight, '#e6aebd')
+    
+      for (let y = 42; y < pageHeight - 10; y += 28) {
+        addLine(left + 12, y, left + pageWidth - 12, y, '#ead8dd')
       }
     }
 
@@ -902,7 +931,6 @@ function App() {
       fontSize: 65,
       fill: '#ffb5c5',
     })
-
     editor.add(sticker)
     editor.setActiveObject(sticker)
     editor.requestRenderAll()
@@ -910,27 +938,240 @@ function App() {
 
   // ADD IMAGE
 
-  const addImageToCanvas = async (source, maxWidth = 350) => {
-    const editor = fabricCanvas.current
-    if (!editor) return
+const addImageToCanvas = async (source, maxWidth = 350) => {
+  const editor = fabricCanvas.current
+  if (!editor) return
 
-    const image = await FabricImage.fromURL(source)
+  const image = await FabricImage.fromURL(source)
 
-    image.set({
-      left: getSideLeft() + 100,
-      top: 100,
-      cornerStyle: 'circle',
-      transparentCorners: false,
+  image.set({
+    left: getSideLeft() + 100,
+    top: 100,
+    cornerStyle: 'circle',
+    transparentCorners: false,
+  })
+
+  image.scaleToWidth(
+    Math.min(maxWidth, image.width || maxWidth)
+  )
+
+  editor.add(image)
+  editor.setActiveObject(image)
+  setSelectedImage(image)
+  editor.requestRenderAll()
+
+}
+
+// IMAGE SHAPE MASKS
+// APPLY PHOTO CROP
+
+const confirmCrop = async () => {
+  const editor = fabricCanvas.current
+  const image = cropEditor?.image
+
+  if (!editor || !image) return
+
+  try {
+    const size = 280
+    const preview = document.querySelector('.crop-preview')
+    if (!preview) return
+
+    const output = document.createElement('canvas')
+    output.width = size
+    output.height = size
+
+    const ctx = output.getContext('2d')
+    const source = new Image()
+
+    source.src = image.getSrc()
+
+    await new Promise((resolve, reject) => {
+      source.onload = resolve
+      source.onerror = reject
     })
 
-    image.scaleToWidth(
-      Math.min(maxWidth, image.width || maxWidth)
-    )
+    const shape = cropEditor.shape
 
-    editor.add(image)
-    editor.setActiveObject(image)
+    ctx.save()
+
+    if (shape === 'circle') {
+      ctx.beginPath()
+      ctx.arc(140, 140, 140, 0, Math.PI * 2)
+      ctx.clip()
+    } else if (shape === 'triangle') {
+      ctx.beginPath()
+      ctx.moveTo(140, 0)
+      ctx.lineTo(0, 280)
+      ctx.lineTo(280, 280)
+      ctx.closePath()
+      ctx.clip()
+    } else if (shape === 'star') {
+      ctx.beginPath()
+      for (let i = 0; i < 10; i++) {
+        const angle = Math.PI / 5 * i - Math.PI / 2
+        const radius = i % 2 === 0 ? 140 : 62
+        const x = 140 + Math.cos(angle) * radius
+        const y = 140 + Math.sin(angle) * radius
+        if (i === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.closePath()
+      ctx.clip()
+    } else if (shape === 'heart') {
+      ctx.beginPath()
+      ctx.moveTo(140, 250)
+      ctx.bezierCurveTo(110, 220, 0, 150, 0, 85)
+      ctx.bezierCurveTo(0, 0, 100, 0, 140, 65)
+      ctx.bezierCurveTo(180, 0, 280, 0, 280, 85)
+      ctx.bezierCurveTo(280, 150, 170, 220, 140, 250)
+      ctx.clip()
+    }
+
+    const scale = Math.min(
+      size / source.width,
+      size / source.height
+    ) * cropZoom
+
+    const width = source.width * scale
+    const height = source.height * scale
+
+    const x = (size - width) / 2 + cropPosition.x
+    const y = (size - height) / 2 + cropPosition.y
+
+    ctx.drawImage(source, x, y, width, height)
+    ctx.restore()
+
+    const croppedSource = output.toDataURL('image/png')
+    const croppedImage = await FabricImage.fromURL(croppedSource)
+
+    const oldWidth = image.width * image.scaleX
+    const oldHeight = image.height * image.scaleY
+
+    croppedImage.set({
+      left: image.left,
+      top: image.top,
+      scaleX: oldWidth / size,
+      scaleY: oldHeight / size,
+      angle: image.angle,
+      originX: image.originX,
+      originY: image.originY,
+    })
+
+    editor.remove(image)
+    editor.add(croppedImage)
+    editor.setActiveObject(croppedImage)
+
+    setSelectedImage(croppedImage)
+    setCropEditor(null)
+
     editor.requestRenderAll()
+
+  } catch (error) {
+    console.error('Crop failed:', error)
+    alert('Could not crop this image.')
   }
+}
+// OPEN CROP EDITOR
+
+const openCropEditor = (shape) => {
+  if (!selectedImage) return
+
+  setCropZoom(1)
+  setCropPosition({ x: 0, y: 0 })
+
+  setCropEditor({
+    image: selectedImage,
+    shape: shape,
+  })
+}
+const applyImageMask = (shape) => {
+  const editor = fabricCanvas.current
+  const image = selectedImage
+
+  if (!editor || !image) return
+
+  const width = image.width
+  const height = image.height
+
+  let mask
+
+  if (shape === 'circle') {
+    mask = new Circle({
+      radius: Math.min(width, height) / 2,
+      originX: 'center',
+      originY: 'center',
+    })
+  }
+
+  if (shape === 'square') {
+    const size = Math.min(width, height)
+
+    mask = new Rect({
+      width: size,
+      height: size,
+      originX: 'center',
+      originY: 'center',
+    })
+  }
+
+  if (shape === 'rectangle') {
+    mask = new Rect({
+      width,
+      height,
+      originX: 'center',
+      originY: 'center',
+    })
+  }
+
+  if (shape === 'triangle') {
+    mask = new Triangle({
+      width,
+      height,
+      originX: 'center',
+      originY: 'center',
+    })
+  }
+
+  if (shape === 'star') {
+    const points = []
+
+    for (let i = 0; i < 10; i++) {
+      const angle = (Math.PI / 5) * i - Math.PI / 2
+      const radius = i % 2 === 0 ? 50 : 22
+
+      points.push({
+        x: 50 + Math.cos(angle) * radius,
+        y: 50 + Math.sin(angle) * radius,
+      })
+    }
+
+    mask = new Polygon(points, {
+      originX: 'center',
+      originY: 'center',
+      scaleX: width / 100,
+      scaleY: height / 100,
+    })
+  }
+
+  if (shape === 'heart') {
+    mask = new Path(
+      'M 50 90 C 40 80 5 55 5 30 C 5 5 35 0 50 25 C 65 0 95 5 95 30 C 95 55 60 80 50 90 Z',
+      {
+        originX: 'center',
+        originY: 'center',
+        scaleX: width / 100,
+        scaleY: height / 100,
+      }
+    )
+  }
+
+  if (!mask) return
+
+  image.set('clipPath', mask)
+  editor.setActiveObject(image)
+  editor.requestRenderAll()
+  editor.fire('object:modified', { target: image })
+}
   // PASTE IMAGE FROM CLIPBOARD
   useEffect(() => {
     const handlePaste = async (event) => {
@@ -1468,6 +1709,9 @@ function App() {
                 <button onClick={exportDiary}>
                   Export PNG
                 </button>
+                <button onClick={deleteSelected}>
+  Delete Selected
+</button>
 
                 <button onClick={() => setIsOpen(false)}>
                   Close
@@ -1483,62 +1727,122 @@ function App() {
 
               <aside className="tool-sidebar">
 
-                <h3>MY LITTLE TOOLS</h3>
+                <h3>MY LITTLE TOOLS ꫂ᭪݁</h3>
 
-                <button
-                  onClick={() => fileInput.current?.click()}
-                >
-                  ♡ Add Photo
-                </button>
+            
+                 <div className="page-size-controls">
 
-                <input
-                  ref={fileInput}
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={uploadPhoto}
-                />
+<h3>PAGE SIZE</h3>
 
-                <div className="sticker-upload-box">
+<label>WIDTH</label>
+<input
+  type="number"
+  min="200"
+  max="1200"
+  value={pageWidth}
+  onChange={(e) => setPageWidth(Number(e.target.value))}
+/>
 
-                  <label htmlFor="sticker-category">
-                    STICKER CATEGORY
-                  </label>
+<label>HEIGHT</label>
+<input
+  type="number"
+  min="200"
+  max="1200"
+  value={pageHeight}
+  onChange={(e) => setPageHeight(Number(e.target.value))}
+/>
 
-                  <select
-                    id="sticker-category"
-                    value={stickerCategory}
-                    onChange={(e) => setStickerCategory(e.target.value)}
-                  >
-                    <option value="Coquette">Coquette</option>
-                    <option value="Bows">Bows</option>
-                    <option value="Flowers">Flowers</option>
-                    <option value="Hearts">Hearts</option>
-                    <option value="Vintage">Vintage</option>
-                    <option value="Aesthetic">Aesthetic</option>
-                  </select>
+</div>
 
-                  <button
-                    onClick={() => stickerInput.current?.click()}
-                  >
-                    ♡ Upload Sticker
-                  </button>
+<button onClick={() => fileInput.current?.click()}>
+♡ Add Photo
+</button>
 
-                  <input
-                    ref={stickerInput}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    hidden
-                    onChange={uploadSticker}
-                  />
+<input
+ref={fileInput}
+type="file"
+accept="image/*"
+hidden
+onChange={uploadPhoto}
+/>
+                             <p style={{ color: '#ffb5c5' }}>
+  {selectedImage ? 'IMAGE SELECTED' : 'NO IMAGE SELECTED'}
+</p>
 
-                </div>
+{selectedImage && (
+                  <div className="image-crop-tools">
+                    <h3>IMAGE SHAPES</h3>
+
+                    <div className="crop-shape-grid">
+                    <button onClick={() => openCropEditor('circle')}>Circle</button>
+<button onClick={() => openCropEditor('square')}>Square</button>
+<button onClick={() => openCropEditor('rectangle')}>Rectangle</button>
+<button onClick={() => openCropEditor('triangle')}>Triangle</button>
+<button onClick={() => openCropEditor('star')}>Star</button>
+<button onClick={() => openCropEditor('heart')}>Heart</button>                    </div>
+                  </div>
+                )}
+
+                
 
                 <button onClick={addText}>
-                  Aa Add Text
+                  Add Text!
                 </button>
+                <h3>TEXT STYLE</h3>
 
-                <div className="tool-divider" />
+<select
+  value={fontFamily}
+  onChange={(e) => changeFont(e.target.value)}
+>
+  <option value="Cormorant Garamond">Cormorant Garamond</option>
+  <option value="Playfair Display">Playfair Display</option>
+  <option value="Lora">Lora</option>
+  <option value="Libre Baskerville">Libre Baskerville</option>
+  <option value="Great Vibes">Great Vibes</option>
+  <option value="Parisienne">Parisienne</option>
+  <option value="Sacramento">Sacramento</option>
+  <option value="Dancing Script">Dancing Script</option>
+  <option value="Cinzel">Cinzel</option>
+  <option value="Georgia">Georgia</option>
+  <option value="Arial">Arial</option>
+  <option value="Anastasia Script">Anastasia Script</option>
+</select>
+
+<div className="text-controls">
+
+  <label>FONT COLOR</label>
+
+  <input
+    type="color"
+    defaultValue="#ffb5c5"
+    onChange={(e) => changeTextColor(e.target.value)}
+  />
+
+  <label>FONT SIZE</label>
+
+  <input
+    type="range"
+    min="12"
+    max="100"
+    defaultValue="32"
+    onChange={(e) => changeFontSize(e.target.value)}
+  />
+
+  <div className="text-format-buttons">
+    <button onClick={toggleBold}><b>B</b></button>
+    <button onClick={toggleItalic}><i>I</i></button>
+    <button onClick={toggleUnderline}><u>U</u></button>
+  </div>
+
+  <label>TEXT ALIGNMENT</label>
+
+  <div className="text-format-buttons">
+    <button onClick={() => changeTextAlign('left')}>☰</button>
+    <button onClick={() => changeTextAlign('center')}>≡</button>
+    <button onClick={() => changeTextAlign('right')}>☷</button>
+  </div>
+
+</div>
 
                 <h3>STICKERS</h3>
 
@@ -1570,7 +1874,40 @@ function App() {
                 <div className="tool-divider" />
 
                 <h3>MY STICKER LIBRARY</h3>
+                <div className="sticker-upload-box">
 
+<label htmlFor="sticker-category">
+  STICKER CATEGORY
+</label>
+
+<select
+  id="sticker-category"
+  value={stickerCategory}
+  onChange={(e) => setStickerCategory(e.target.value)}
+>
+  <option value="Coquette">Coquette</option>
+  <option value="Bows">Bows</option>
+  <option value="Flowers">Flowers</option>
+  <option value="Hearts">Hearts</option>
+  <option value="Vintage">Vintage</option>
+  <option value="Aesthetic">Aesthetic</option>
+</select>
+
+<button
+  onClick={() => stickerInput.current?.click()}
+>
+  ♡ Upload Sticker
+</button>
+
+<input
+  ref={stickerInput}
+  type="file"
+  accept="image/png,image/jpeg,image/webp"
+  hidden
+  onChange={uploadSticker}
+/>
+
+</div>
                 <select
                   className="library-category-select"
                   value={libraryCategory}
@@ -1633,92 +1970,8 @@ function App() {
 
                 <div className="tool-divider" />
 
-                <h3>TEXT STYLE</h3>
-
-                <select
-                  value={fontFamily}
-                  onChange={(e) => changeFont(e.target.value)}
-                >
-
-                  <option value="Cormorant Garamond">Cormorant Garamond</option>
-                  <option value="Playfair Display">Playfair Display</option>
-                  <option value="Lora">Lora</option>
-                  <option value="Libre Baskerville">Libre Baskerville</option>
-                  <option value="Great Vibes">Great Vibes</option>
-                  <option value="Parisienne">Parisienne</option>
-                  <option value="Sacramento">Sacramento</option>
-                  <option value="Dancing Script">Dancing Script</option>
-                  <option value="Cinzel">Cinzel</option>
-                  <option value="Georgia">Georgia</option>
-                  <option value="Arial">Arial</option>
-                  <option value="Anastasia Script">Anastasia Script</option>
-
-                </select>
-
-                <div className="text-controls">
-
-                  <label>FONT COLOR</label>
-
-                  <input
-                    type="color"
-                    defaultValue="#ffb5c5"
-                    onChange={(e) => changeTextColor(e.target.value)}
-                  />
-
-                  <label>FONT SIZE</label>
-
-                  <input
-                    type="range"
-                    min="12"
-                    max="100"
-                    defaultValue="32"
-                    onChange={(e) => changeFontSize(e.target.value)}
-                  />
-
-                  <div className="text-format-buttons">
-
-                    <button onClick={toggleBold}>
-                      <b>B</b>
-                    </button>
-
-                    <button onClick={toggleItalic}>
-                      <i>I</i>
-                    </button>
-
-                    <button onClick={toggleUnderline}>
-                      <u>U</u>
-                    </button>
-
-                  </div>
-
-                  <label>TEXT ALIGNMENT</label>
-
-                  <div className="text-format-buttons">
-
-                    <button onClick={() => changeTextAlign('left')}>
-                      ☰
-                    </button>
-
-                    <button onClick={() => changeTextAlign('center')}>
-                      ≡
-                    </button>
-
-                    <button onClick={() => changeTextAlign('right')}>
-                      ☷
-                    </button>
-
-                  </div>
-
-                </div>
-
-                <div className="tool-divider" />
-
-                <button onClick={deleteSelected}>
-                  Delete Selected
-                </button>
-                <div className="tool-divider" />
-
-
+                
+                
                 <div className="tool-divider" />
 
                 <h3>PLANNER TEMPLATES</h3>
@@ -1752,7 +2005,14 @@ function App() {
 
               <div className="canvas-area">
 
-                <div className="book-container page-turn-animation" key={currentPage}>
+              <div
+  className="book-container page-turn-animation"
+  key={currentPage}
+  style={{
+    width: `${pageWidth * 2}px`,
+    height: `${pageHeight}px`,
+  }}
+>
                   <canvas ref={canvasElement} />
                   <div className="book-gutter" />
                 </div>
@@ -1809,7 +2069,58 @@ function App() {
           </section>
 
         )}
+{cropEditor && (
+  <div className="crop-modal-overlay">
+    <div className="crop-modal">
 
+      <h2>Adjust Your Photo</h2>
+
+      <p>Move and zoom your photo to choose the perfect area.</p>
+
+      <div className={`crop-preview crop-${cropEditor.shape}`}>
+        <img
+          src={cropEditor.image.getSrc()}
+          alt="Crop preview"
+          draggable="false"
+          style={{
+            transform: `translate(${cropPosition.x}px, ${cropPosition.y}px) scale(${cropZoom})`,
+          }}
+        />
+      </div>
+
+      <label>ZOOM</label>
+
+      <input
+        type="range"
+        min="0.3"
+        max="3"
+        step="0.05"
+        value={cropZoom}
+        onChange={(e) => setCropZoom(Number(e.target.value))}
+      />
+
+      <div className="crop-modal-buttons">
+        <button onClick={() => setCropEditor(null)}>
+          Cancel
+        </button>
+
+        <button
+          onClick={() => {
+            setCropZoom(0.6)
+            setCropPosition({ x: 0, y: 0 })
+          }}
+        >
+          Reset
+        </button>
+
+        <button onClick={confirmCrop}>
+  Apply Crop
+</button>
+      </div>
+
+    </div>
+  </div>
+)}
 </main>
   )
 }
