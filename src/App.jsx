@@ -187,6 +187,28 @@ const getDiaryPageFromDB = async (page) => {
       reject(request.error)
     }
   })
+  const deleteDiaryPageFromDB = async (page) => {
+    const db = await openDiaryDatabase()
+  
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(
+        DIARY_STORE_NAME,
+        'readwrite'
+      )
+  
+      transaction.objectStore(DIARY_STORE_NAME).delete(page)
+  
+      transaction.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+  
+      transaction.onerror = () => {
+        db.close()
+        reject(transaction.error)
+      }
+    })
+  }
 }
 const deleteStickerFromLibrary = async (id) => {
   const db = await openStickerDatabase()
@@ -789,7 +811,12 @@ useEffect(() => {
   user,
 ])
 useEffect(() => {
-  if (!isOpen || hasOpenedCover || !coverCanvasElement.current) return
+  if (!isOpen || hasOpenedCover || !coverCanvasElement.current) {
+      setCoverCloudReady(false)
+      return
+    }
+  
+    setCoverCloudReady(false)
 
   const coverEditor = new Canvas(coverCanvasElement.current, {
     width: 336,
@@ -2251,18 +2278,32 @@ setCurrentPage(page)
       setCurrentPage(page)
     }
 
-    // ADD NEW PAGE
+   // ADD NEW PAGE
 
-    const addNewPage = async () => {
-      await saveCurrentPage()
+const addNewPage = async () => {
+  try {
+    await saveCurrentPage()
 
-      const newPage = pageCountRef.current + 1
+    const newPage = pageCountRef.current + 1
 
-      setPageCount(newPage)
-      setCurrentPage(newPage)
+    // Remove any stale data at the new page number.
+    await deleteDiaryPageFromDB(newPage)
+
+    if (user) {
+      await deleteDiaryPageFromCloud(user.id, newPage)
     }
 
-    // DELETE CURRENT PAGE
+    setPageCount(newPage)
+    setCurrentPage(newPage)
+
+  } catch (error) {
+    console.error('Could not create new page:', error)
+    alert('Could not create a new page. Please try again.')
+  }
+}
+
+
+// DELETE CURRENT PAGE
 
 const deleteCurrentPage = async () => {
   if (pageCountRef.current <= 1) {
@@ -2282,36 +2323,24 @@ const deleteCurrentPage = async () => {
   skipCurrentCleanupSave.current = true
 
   try {
-    // Move later pages backwards, starting from the end.
+    // Shift every following page backwards.
     for (let page = deletedPage; page < oldCount; page++) {
-      let nextPageData = await getDiaryPageFromDB(page + 1)
+      const nextPage = page + 1
 
-      if (!nextPageData && user) {
-        nextPageData = await getDiaryPageFromCloud(user.id, page + 1)
+      let nextData = await getDiaryPageFromDB(nextPage)
+
+      if (!nextData && user) {
+        nextData = await getDiaryPageFromCloud(user.id, nextPage)
       }
 
-      if (nextPageData) {
-        await saveDiaryPageToDB(page, nextPageData)
+      if (nextData) {
+        await saveDiaryPageToDB(page, nextData)
 
         if (user) {
-          await saveDiaryPageToCloud(user.id, page, nextPageData)
+          await saveDiaryPageToCloud(user.id, page, nextData)
         }
       } else {
-        const db = await openDiaryDatabase()
-
-        await new Promise((resolve, reject) => {
-          const transaction = db.transaction(
-            DIARY_STORE_NAME,
-            'readwrite'
-          )
-
-          transaction.objectStore(DIARY_STORE_NAME).delete(page)
-
-          transaction.oncomplete = resolve
-          transaction.onerror = () => reject(transaction.error)
-        })
-
-        db.close()
+        await deleteDiaryPageFromDB(page)
 
         if (user) {
           await deleteDiaryPageFromCloud(user.id, page)
@@ -2319,29 +2348,13 @@ const deleteCurrentPage = async () => {
       }
     }
 
-    // Delete the old last page from local storage.
-    const db = await openDiaryDatabase()
+    // Remove the old last page from both databases.
+    await deleteDiaryPageFromDB(oldCount)
 
-    await new Promise((resolve, reject) => {
-      const transaction = db.transaction(
-        DIARY_STORE_NAME,
-        'readwrite'
-      )
-
-      transaction.objectStore(DIARY_STORE_NAME).delete(oldCount)
-
-      transaction.oncomplete = resolve
-      transaction.onerror = () => reject(transaction.error)
-    })
-
-    db.close()
-
-    // Delete the old last page from the cloud.
     if (user) {
       await deleteDiaryPageFromCloud(user.id, oldCount)
     }
 
-    // Update page count and navigate.
     const newCount = oldCount - 1
     const destinationPage = Math.min(deletedPage, newCount)
 
@@ -2351,7 +2364,6 @@ const deleteCurrentPage = async () => {
   } catch (error) {
     console.error('Could not delete diary page:', error)
     alert('The page could not be deleted. Please try again.')
-  } finally {
     skipCurrentCleanupSave.current = false
   }
 }
