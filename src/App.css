@@ -1404,3 +1404,125 @@ footer {
     overflow: auto;
   }
 }
+
+
+
+/* NOTEBOOK BINDING CONTROLS */
+.binding-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 14px 0 20px;
+  padding: 13px;
+  background: #fff0f5;
+  border: 1px solid #f3d4dd;
+  border-radius: 7px;
+  min-width: 0;
+}
+
+.binding-controls h3 {
+  margin: 0 0 4px;
+}
+
+.binding-controls label {
+  color: #c77c9c;
+  font-size: 10px;
+  letter-spacing: 1.5px;
+}
+
+.binding-controls select,
+.binding-controls input[type="color"] {
+  width: 100%;
+  min-width: 0;
+}
+
+.binding-controls input[type="range"] {
+  width: 100%;
+  accent-color: #e99ab4;
+}
+
+.binding-note {
+  margin: 2px 0 0;
+  color: #b87891;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* DECORATIVE SPIRAL AT THE CENTER OF THE OPEN NOTEBOOK */
+.book-gutter {
+  z-index: 8;
+  width: 0;
+  left: 50%;
+  background: transparent;
+  box-shadow: none;
+}
+
+.book-gutter.has-spiral::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--binding-thickness) * -0.65);
+  width: calc(var(--binding-thickness) * 1.3);
+  background: linear-gradient(
+    to right,
+    rgba(80, 50, 60, 0.12),
+    var(--binding-color),
+    rgba(255, 255, 255, 0.75),
+    var(--binding-color),
+    rgba(80, 50, 60, 0.12)
+  );
+  border-radius: 999px;
+}
+
+.spiral-rings {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-around;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.spiral-ring {
+  display: block;
+  flex: 0 0 auto;
+  width: calc(18px + var(--binding-thickness) * 2);
+  height: calc(9px + var(--binding-thickness) * 1.5);
+  border: var(--binding-thickness) solid var(--binding-color);
+  border-left-color: color-mix(in srgb, var(--binding-color), #6b5360 22%);
+  border-radius: 50%;
+  background: transparent;
+  box-shadow:
+    0 1px 2px rgba(70, 40, 50, 0.18),
+    inset 0 0 1px rgba(255, 255, 255, 0.8);
+}
+
+.book-gutter.no-binding {
+  width: 3px;
+  left: 50%;
+  background: linear-gradient(to right, #e9cbd3, #fff0f5, #e9cbd3);
+  box-shadow: 0 0 10px #c98da530;
+}
+
+@media (max-width: 700px) {
+  .binding-controls {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .binding-controls h3,
+  .binding-controls label,
+  .binding-controls select,
+  .binding-controls input,
+  .binding-note {
+    grid-column: 1 / -1;
+  }
+
+  .spiral-ring {
+    width: calc(13px + var(--binding-thickness) * 2);
+    height: calc(7px + var(--binding-thickness) * 1.5);
+  }
+}

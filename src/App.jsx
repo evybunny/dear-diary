@@ -267,8 +267,27 @@ useEffect(() => {
 const [flipDirection, setFlipDirection] = useState('forward')
 const [isFlipReady, setIsFlipReady] = useState(false)
 const [isPageFlipping, setIsPageFlipping] = useState(false)
-  const [pageWidth, setPageWidth] = useState(600)
-const [pageHeight, setPageHeight] = useState(600)
+  const [pageWidth, setPageWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('dear-diary-page-width'))
+    return Number.isFinite(saved) && saved >= 200 ? saved : 600
+  })
+  const [pageHeight, setPageHeight] = useState(() => {
+    const saved = Number(localStorage.getItem('dear-diary-page-height'))
+    return Number.isFinite(saved) && saved >= 200 ? saved : 600
+  })
+  // Notebook binding appearance is shared by every spread and saved locally.
+  const [bindingStyle, setBindingStyle] = useState(
+    () => localStorage.getItem('dear-diary-binding-style') || 'pink'
+  )
+  const [bindingColor, setBindingColor] = useState(
+    () => localStorage.getItem('dear-diary-binding-color') || '#e99ab4'
+  )
+  const [bindingThickness, setBindingThickness] = useState(
+    () => Number(localStorage.getItem('dear-diary-binding-thickness')) || 3
+  )
+  const [bindingSpacing, setBindingSpacing] = useState(
+    () => Number(localStorage.getItem('dear-diary-binding-spacing')) || 22
+  )
   const [activeSide, setActiveSide] = useState('left')
   const [paperColor, setPaperColor] = useState('#fffafa')
   const [paperTemplate, setPaperTemplate] = useState('plain')
@@ -422,6 +441,7 @@ const restoringHistoryRef = useRef(false)
       await editor.loadFromJSON(
         JSON.parse(history.snapshots[history.index])
       )
+      
   
       editor.requestRenderAll()
   
@@ -454,6 +474,18 @@ const restoringHistoryRef = useRef(false)
       restoringHistoryRef.current = false
     }
   }
+
+  useEffect(() => {
+    localStorage.setItem('dear-diary-page-width', String(pageWidth))
+    localStorage.setItem('dear-diary-page-height', String(pageHeight))
+  }, [pageWidth, pageHeight])
+
+  useEffect(() => {
+    localStorage.setItem('dear-diary-binding-style', bindingStyle)
+    localStorage.setItem('dear-diary-binding-color', bindingColor)
+    localStorage.setItem('dear-diary-binding-thickness', String(bindingThickness))
+    localStorage.setItem('dear-diary-binding-spacing', String(bindingSpacing))
+  }, [bindingStyle, bindingColor, bindingThickness, bindingSpacing])
 
   useEffect(() => {
     currentPageRef.current = currentPage
@@ -909,6 +941,10 @@ useEffect(() => {
         try {
           const savedData = JSON.stringify(editor.toJSON())
           await saveDiaryPageToDB(currentPage, savedData)
+
+          if (user) {
+            await saveDiaryPageToCloud(user.id, currentPage, savedData)
+          }
         } catch (error) {
           console.error('Could not save diary page:', error)
         }
@@ -919,12 +955,16 @@ useEffect(() => {
       try {
         let saved = null
 
-if (user) {
-  saved = await getDiaryPageFromCloud(user.id, currentPage)
-}
+// The local IndexedDB copy is the most recently autosaved version.
+saved = await getDiaryPageFromDB(currentPage)
 
-if (!saved) {
-  saved = await getDiaryPageFromDB(currentPage)
+// Use the cloud copy only when no local copy exists.
+if (!saved && user) {
+  saved = await getDiaryPageFromCloud(user.id, currentPage)
+
+  if (saved) {
+    await saveDiaryPageToDB(currentPage, saved)
+  }
 }
 
         if (!saved) {
@@ -940,27 +980,28 @@ if (!saved) {
         }
 
         if (saved) {
-          try {
-            await editor.loadFromJSON(JSON.parse(saved))
+          await editor.loadFromJSON(JSON.parse(saved))
+          // Restore background locks after loading a saved page.
+editor.getObjects().forEach((object) => {
+  if (object.isPageBackground !== true) return
 
-            const unwantedBlocks = editor.getObjects().filter(
-              (object) =>
-                object.type === 'rect' &&
-                object.isPageBackground !== true
-            )
+  object.set({
+    selectable: false,
+    evented: false,
+    hasControls: false,
+    hasBorders: false,
+    lockMovementX: true,
+    lockMovementY: true,
+    lockScalingX: true,
+    lockScalingY: true,
+    lockRotation: true,
+  })
+})
 
-            unwantedBlocks.forEach((object) => {
-              editor.remove(object)
-            })
-
-            await saveDiaryPageToDB(
-              currentPage,
-              JSON.stringify(editor.toJSON())
-            )
-          } catch (error) {
-            console.error('Could not restore diary page:', error)
-          }
+editor.discardActiveObject()
+editor.requestRenderAll()
         }
+         
 
         editor.requestRenderAll()
         setIsFlipReady(true)
@@ -1031,9 +1072,15 @@ editor.on('selection:cleared', () => setSelectedImage(null))
       if (!skipCurrentCleanupSave.current) {
         const savedData = JSON.stringify(editor.toJSON())
 
-        saveDiaryPageToDB(currentPage, savedData).catch((error) => {
-          console.error('Could not save diary page:', error)
-        })
+        saveDiaryPageToDB(currentPage, savedData)
+          .then(async () => {
+            if (user) {
+              await saveDiaryPageToCloud(user.id, currentPage, savedData)
+            }
+          })
+          .catch((error) => {
+            console.error('Could not save diary page:', error)
+          })
       }
 
       skipCurrentCleanupSave.current = false
@@ -2146,6 +2193,14 @@ const addStickerToCover = async (sticker) => {
         savedData
       )
 
+      if (user) {
+        await saveDiaryPageToCloud(
+          user.id,
+          currentPageRef.current,
+          savedData
+        )
+      }
+
       const thumbnail = await createPageThumbnail(savedData)
 
       setPagePreviews((current) => ({
@@ -2699,6 +2754,61 @@ setCurrentPage(page)
               <aside className="tool-sidebar">
 
                 <h3>MY LITTLE TOOLS ꫂ᭪݁</h3>
+
+                <section className="binding-controls" aria-label="Notebook binding settings">
+                  <h3>NOTEBOOK BINDING</h3>
+                  <label htmlFor="binding-style">BINDING STYLE</label>
+                  <select
+                    id="binding-style"
+                    value={bindingStyle}
+                    onChange={(event) => setBindingStyle(event.target.value)}
+                  >
+                    <option value="none">No Binding</option>
+                    <option value="pink">Pink Spiral</option>
+                    <option value="white">White Spiral</option>
+                    <option value="silver">Silver Spiral</option>
+                    <option value="gold">Gold Spiral</option>
+                    <option value="custom">Custom Color</option>
+                  </select>
+
+                  {bindingStyle === 'custom' && (
+                    <>
+                      <label htmlFor="binding-color">CUSTOM SPIRAL COLOR</label>
+                      <input
+                        id="binding-color"
+                        type="color"
+                        value={bindingColor}
+                        onChange={(event) => setBindingColor(event.target.value)}
+                      />
+                    </>
+                  )}
+
+                  {bindingStyle !== 'none' && (
+                    <>
+                      <label htmlFor="binding-thickness">SPIRAL THICKNESS</label>
+                      <input
+                        id="binding-thickness"
+                        type="range"
+                        min="1"
+                        max="8"
+                        step="1"
+                        value={bindingThickness}
+                        onChange={(event) => setBindingThickness(Number(event.target.value))}
+                      />
+                      <label htmlFor="binding-spacing">RING SPACING</label>
+                      <input
+                        id="binding-spacing"
+                        type="range"
+                        min="12"
+                        max="36"
+                        step="1"
+                        value={bindingSpacing}
+                        onChange={(event) => setBindingSpacing(Number(event.target.value))}
+                      />
+                    </>
+                  )}
+                  <p className="binding-note">Your binding style is saved and used on every page.</p>
+                </section>
                 <div className="paper-design-controls">
 
   <h3>PAGE BACKGROUND</h3>
@@ -3104,7 +3214,32 @@ onChange={uploadPhoto}
     }}
   />
 )}
-                  <div className="book-gutter" />
+                  <div
+                    className={`book-gutter ${bindingStyle === 'none' ? 'no-binding' : 'has-spiral'}`}
+                    style={{
+                      '--binding-color': bindingStyle === 'pink'
+                        ? '#e99ab4'
+                        : bindingStyle === 'white'
+                          ? '#ffffff'
+                          : bindingStyle === 'silver'
+                            ? '#b9bec7'
+                            : bindingStyle === 'gold'
+                              ? '#c9a45c'
+                              : bindingColor,
+                      '--binding-thickness': `${bindingThickness}px`,
+                      '--binding-spacing': `${bindingSpacing}px`,
+                    }}
+                    aria-hidden="true"
+                  >
+                    {bindingStyle !== 'none' && (
+                      <span className="spiral-rings">
+                        {Array.from(
+                          { length: Math.max(8, Math.ceil(pageHeight / bindingSpacing) + 1) },
+                          (_, index) => <span className="spiral-ring" key={index} />
+                        )}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="canvas-hint">
