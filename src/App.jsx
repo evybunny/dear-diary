@@ -25,7 +25,15 @@ const BOOK_WIDTH = 1200
 const BOOK_HEIGHT = 600
 
 // Extra properties are saved with Fabric objects so planner controls remain interactive after reload.
-FabricObject.customProperties = ['plannerToggle', 'plannerType', 'plannerSide', 'isPageBackground', 'pageSide']
+FabricObject.customProperties = [
+  'plannerToggle',
+  'plannerType',
+  'plannerSide',
+  'isPageBackground',
+  'pageSide',
+  'washiTape',
+  'washiPattern',
+]
 
 const createPageThumbnail = async (savedData) => {
   const element = document.createElement('canvas')
@@ -203,6 +211,33 @@ function App()
  {
   const [password, setPassword] = useState('')
   const [isOpen, setIsOpen] = useState(false)
+  const [hasOpenedCover, setHasOpenedCover] = useState(false)
+  const [isCoverSettingsOpen, setIsCoverSettingsOpen] = useState(false)
+  const [coverCloudReady, setCoverCloudReady] = useState(false)
+
+const [coverStickers, setCoverStickers] = useState([])
+const [coverFont, setCoverFont] = useState(
+  () => localStorage.getItem('dear-diary-cover-font') || 'Anastasia Script'
+)
+const coverCanvasElement = useRef(null)
+const coverFabricCanvas = useRef(null)
+const coverImageInput = useRef(null)
+
+const [coverTitle, setCoverTitle] = useState(
+  () => localStorage.getItem('dear-diary-cover-title') || 'Dear Diary'
+)
+
+const [coverSubtitle, setCoverSubtitle] = useState(
+  () => localStorage.getItem('dear-diary-cover-subtitle') || 'a collection of little moments'
+)
+
+const [coverColor, setCoverColor] = useState(
+  () => localStorage.getItem('dear-diary-cover-color') || '#ffc0cb'
+)
+
+const [coverTextColor, setCoverTextColor] = useState(
+  () => localStorage.getItem('dear-diary-cover-text') || '#ffffff'
+)
   const [authMode, setAuthMode] = useState('login')
 const [username, setUsername] = useState('')
 const [email, setEmail] = useState('')
@@ -228,6 +263,10 @@ useEffect(() => {
   })
 
   const [currentPage, setCurrentPage] = useState(1)
+  const [flipImage, setFlipImage] = useState(null)
+const [flipDirection, setFlipDirection] = useState('forward')
+const [isFlipReady, setIsFlipReady] = useState(false)
+const [isPageFlipping, setIsPageFlipping] = useState(false)
   const [pageWidth, setPageWidth] = useState(600)
 const [pageHeight, setPageHeight] = useState(600)
   const [activeSide, setActiveSide] = useState('left')
@@ -236,6 +275,8 @@ const [pageHeight, setPageHeight] = useState(600)
   const [plannerType, setPlannerType] = useState('todo')
   const [pagePreviews, setPagePreviews] = useState({})
   const [fontFamily, setFontFamily] = useState('Cormorant Garamond')
+  const [canUndo, setCanUndo] = useState(false)
+const [canRedo, setCanRedo] = useState(false)
   const [selectedImage, setSelectedImage] = useState(null)
   const [cropEditor, setCropEditor] = useState(null)
   const [cropZoom, setCropZoom] = useState(1)
@@ -327,10 +368,92 @@ const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
   const fabricCanvas = useRef(null)
   const fileInput = useRef(null)
   const stickerInput = useRef(null)
+  const historyRef = useRef({})
+const historyTimerRef = useRef(null)
+const restoringHistoryRef = useRef(false)
 
   const currentPageRef = useRef(1)
   const pageCountRef = useRef(pageCount)
   const skipCurrentCleanupSave = useRef(false)
+  const recordHistory = () => {
+    if (restoringHistoryRef.current) return
+  
+    clearTimeout(historyTimerRef.current)
+  
+    historyTimerRef.current = setTimeout(() => {
+      const editor = fabricCanvas.current
+      if (!editor) return
+  
+      const snapshot = JSON.stringify(editor.toJSON())
+  
+      const history = historyRef.current[currentPage] || {
+        snapshots: [],
+        index: -1,
+      }
+  
+      if (history.snapshots[history.index] === snapshot) return
+  
+      const snapshots = history.snapshots.slice(0, history.index + 1)
+      snapshots.push(snapshot)
+  
+      if (snapshots.length > 50) snapshots.shift()
+  
+      const newHistory = {
+        snapshots,
+        index: snapshots.length - 1,
+      }
+  
+      historyRef.current[currentPage] = newHistory
+  
+      setCanUndo(newHistory.index > 0)
+      setCanRedo(false)
+    }, 300)
+  }
+  const undo = async () => {
+    const history = historyRef.current[currentPage]
+    const editor = fabricCanvas.current
+  
+    if (!history || history.index <= 0 || !editor) return
+  
+    restoringHistoryRef.current = true
+    history.index -= 1
+  
+    try {
+      await editor.loadFromJSON(
+        JSON.parse(history.snapshots[history.index])
+      )
+  
+      editor.requestRenderAll()
+  
+      setCanUndo(history.index > 0)
+      setCanRedo(true)
+    } finally {
+      restoringHistoryRef.current = false
+    }
+  }
+  
+  const redo = async () => {
+    const history = historyRef.current[currentPage]
+    const editor = fabricCanvas.current
+  
+    if (!history || history.index >= history.snapshots.length - 1 || !editor) return
+  
+    history.index += 1
+    restoringHistoryRef.current = true
+  
+    try {
+      await editor.loadFromJSON(
+        JSON.parse(history.snapshots[history.index])
+      )
+  
+      editor.requestRenderAll()
+  
+      setCanUndo(history.index > 0)
+      setCanRedo(history.index < history.snapshots.length - 1)
+    } finally {
+      restoringHistoryRef.current = false
+    }
+  }
 
   useEffect(() => {
     currentPageRef.current = currentPage
@@ -386,6 +509,41 @@ const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
       cancelled = true
     }
   }, [pageCount, isOpen])
+
+// SAVE PERSONALIZED COVER TO SUPABASE
+
+const saveCoverToCloud = async (userId, design) => {
+  const { error } = await supabase
+    .from('diary_covers')
+    .upsert(
+      {
+        user_id: userId,
+        design,
+        updated_at: new Date().toISOString(),
+      },
+      {
+        onConflict: 'user_id',
+      }
+    )
+
+  if (error) throw error
+}
+
+
+// LOAD PERSONALIZED COVER FROM SUPABASE
+
+const getCoverFromCloud = async (userId) => {
+  const { data, error } = await supabase
+    .from('diary_covers')
+    .select('design')
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  if (error) throw error
+
+  return data?.design || null
+}
+
   const saveDiaryPageToCloud = async (userId, page, data) => {
     const { error } = await supabase
       .from('diary_pages')
@@ -415,15 +573,317 @@ const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
   
     return data?.data ? JSON.stringify(data.data) : null
   }
+  const uploadStickerToCloud = async (userId, sticker) => {
+    const response = await fetch(sticker.src)
+    const blob = await response.blob()
+  
+    const extension = blob.type.split('/')[1] || 'png'
+    const filePath = `${userId}/stickers/${sticker.id}.${extension}`
+  
+    const { error: uploadError } = await supabase.storage
+      .from('diary-assets')
+      .upload(filePath, blob, {
+        contentType: blob.type,
+        upsert: true,
+      })
+  
+      if (uploadError) {
+        console.error('STORAGE ERROR:', uploadError)
+        throw uploadError
+      }
+  
+    const { error: databaseError } = await supabase
+      .from('stickers')
+      .upsert({
+        id: sticker.id,
+        user_id: userId,
+        name: sticker.name,
+        image_url: filePath,
+        category: sticker.category,
+      })
+  
+    if (databaseError) {
+      console.error('DATABASE ERROR:', databaseError)
+      throw databaseError
+    }
+  }
+// LOAD STICKERS FROM SUPABASE
+
+const getStickersFromCloud = async (userId) => {
+  const { data, error } = await supabase
+    .from('stickers')
+    .select('*')
+    .eq('user_id', userId)
+
+  if (error) throw error
+
+  const cloudStickers = await Promise.all(
+    data.map(async (sticker) => {
+      const { data: signedData, error: signedError } =
+        await supabase.storage
+          .from('diary-assets')
+          .createSignedUrl(sticker.image_url, 3600)
+
+      if (signedError) throw signedError
+
+      return {
+        id: sticker.id,
+        name: sticker.name,
+        src: signedData.signedUrl,
+        category: sticker.category,
+        createdAt: new Date(sticker.created_at).getTime(),
+      }
+    })
+  )
+
+  return cloudStickers
+}
+  const uploadExistingStickers = async () => {
+    if (!user) {
+      alert('Please log in first.')
+      return
+    }
+    
+  
+    try {
+      const stickers = await getAllSavedStickers()
+  
+      for (const sticker of stickers) {
+        await uploadStickerToCloud(user.id, sticker)
+      }
+  
+      alert(`${stickers.length} stickers uploaded successfully!`)
+    } catch (error) {
+      console.error('Sticker upload failed:', error)
+      alert(`Sticker upload failed: ${error.message}`)
+    }
+  }
   // LOAD STICKER LIBRARY
 
-  useEffect(() => {
-    getAllSavedStickers()
-      .then(setCustomStickers)
-      .catch((error) => {
-        console.error('Could not load sticker library:', error)
+useEffect(() => {
+  let cancelled = false
+
+  const loadStickers = async () => {
+    try {
+      const localStickers = await getAllSavedStickers()
+
+      let cloudStickers = []
+
+      if (user) {
+        try {
+          cloudStickers = await getStickersFromCloud(user.id)
+        } catch (error) {
+          console.error('Could not load cloud stickers:', error)
+        }
+      }
+
+      const stickerMap = new Map()
+
+      localStickers.forEach((sticker) => {
+        stickerMap.set(sticker.id, sticker)
       })
-  }, [])
+
+      cloudStickers.forEach((sticker) => {
+        stickerMap.set(sticker.id, sticker)
+      })
+
+      if (!cancelled) {
+        setCustomStickers(
+          Array.from(stickerMap.values()).sort(
+            (a, b) => b.createdAt - a.createdAt
+          )
+        )
+      }
+    } catch (error) {
+      console.error('Could not load sticker library:', error)
+    }
+  }
+
+  loadStickers()
+
+  return () => {
+    cancelled = true
+  }
+}, [user])
+
+// INITIALIZE PERSONALIZED COVER CANVAS
+// AUTO SAVE COVER DETAILS
+
+useEffect(() => {
+  if (!coverCloudReady) return
+
+  const saveDesign = async () => {
+    try {
+      const design = {
+        canvas: coverFabricCanvas.current?.toJSON() || {},
+        title: coverTitle,
+        subtitle: coverSubtitle,
+        color: coverColor,
+        textColor: coverTextColor,
+        font: coverFont,
+      }
+
+      localStorage.setItem(
+        'dear-diary-cover-design',
+        JSON.stringify(design)
+      )
+
+      if (user) {
+        await saveCoverToCloud(user.id, design)
+      }
+    } catch (error) {
+      console.error('Could not sync cover details:', error)
+    }
+  }
+
+  const timer = setTimeout(saveDesign, 700)
+
+  return () => clearTimeout(timer)
+}, [
+  coverTitle,
+  coverSubtitle,
+  coverColor,
+  coverTextColor,
+  coverFont,
+  coverCloudReady,
+  user,
+])
+useEffect(() => {
+  if (!isOpen || hasOpenedCover || !coverCanvasElement.current) return
+
+  const coverEditor = new Canvas(coverCanvasElement.current, {
+    width: 336,
+    height: 440,
+    backgroundColor: coverColor,
+    selection: true,
+    preserveObjectStacking: true,
+  })
+
+  coverFabricCanvas.current = coverEditor
+
+  let saveTimer
+  let isReady = false
+
+  const saveCover = () => {
+    if (!isReady) return
+
+    clearTimeout(saveTimer)
+
+    saveTimer = setTimeout(async () => {
+      try {
+        const design = {
+          canvas: coverEditor.toJSON(),
+          title: coverTitle,
+          subtitle: coverSubtitle,
+          color: coverColor,
+          textColor: coverTextColor,
+          font: coverFont,
+        }
+
+        localStorage.setItem(
+          'dear-diary-cover-design',
+          JSON.stringify(design)
+        )
+
+        if (user) {
+          await saveCoverToCloud(user.id, design)
+        }
+      } catch (error) {
+        console.error('Could not save cover:', error)
+      }
+    }, 700)
+  }
+
+  const initializeCover = async () => {
+    try {
+      let design = null
+
+      if (user) {
+        try {
+          design = await getCoverFromCloud(user.id)
+        } catch (error) {
+          console.error('Could not load cover from cloud:', error)
+        }
+      }
+
+      if (!design) {
+        const localDesign = localStorage.getItem(
+          'dear-diary-cover-design'
+        )
+
+        if (localDesign) {
+          design = JSON.parse(localDesign)
+        }
+      }
+
+      if (design) {
+        if (design.canvas) {
+          await coverEditor.loadFromJSON(design.canvas)
+
+          if (design.title) setCoverTitle(design.title)
+          if (design.subtitle) setCoverSubtitle(design.subtitle)
+          if (design.color) setCoverColor(design.color)
+          if (design.textColor) setCoverTextColor(design.textColor)
+          if (design.font) setCoverFont(design.font)
+        } else {
+          // Restore older locally saved Fabric designs.
+          await coverEditor.loadFromJSON(design)
+        }
+      }
+
+      coverEditor.backgroundColor = coverColor
+      coverEditor.requestRenderAll()
+
+      isReady = true
+      setCoverCloudReady(true)
+
+      coverEditor.on('object:added', saveCover)
+      coverEditor.on('object:modified', saveCover)
+      coverEditor.on('object:removed', saveCover)
+
+    } catch (error) {
+      console.error('Could not initialize cover:', error)
+    }
+  }
+
+  initializeCover()
+
+  return () => {
+    clearTimeout(saveTimer)
+
+    if (isReady) {
+      const design = {
+        canvas: coverEditor.toJSON(),
+        title: coverTitle,
+        subtitle: coverSubtitle,
+        color: coverColor,
+        textColor: coverTextColor,
+        font: coverFont,
+      }
+
+      localStorage.setItem(
+        'dear-diary-cover-design',
+        JSON.stringify(design)
+      )
+    }
+
+    coverFabricCanvas.current = null
+    coverEditor.dispose()
+  }
+
+}, [isOpen, hasOpenedCover, user])
+
+
+// UPDATE COVER CANVAS BACKGROUND
+
+useEffect(() => {
+  const editor = coverFabricCanvas.current
+  if (!editor) return
+
+  editor.backgroundColor = coverColor
+  editor.requestRenderAll()
+}, [coverColor])
+
 
   // INITIALIZE CANVAS
   useEffect(() => {
@@ -503,10 +963,26 @@ if (!saved) {
         }
 
         editor.requestRenderAll()
+        setIsFlipReady(true)
+        
 
-        editor.on('object:added', save)
-        editor.on('object:modified', save)
-        editor.on('object:removed', save)
+// Create the initial history snapshot immediately
+const initialSnapshot = JSON.stringify(editor.toJSON())
+
+historyRef.current[currentPage] = {
+  snapshots: [initialSnapshot],
+  index: 0,
+}
+
+setCanUndo(false)
+setCanRedo(false)
+
+editor.on('object:added', save)
+editor.on('object:modified', save)
+editor.on('object:removed', save)
+        editor.on('object:added', recordHistory)
+editor.on('object:modified', recordHistory)
+editor.on('object:removed', recordHistory)
         // Track selected images for the crop tool.
 const updateSelectedImage = (event) => {
   const selected = event.selected?.[0] || editor.getActiveObject()
@@ -539,6 +1015,7 @@ editor.on('selection:cleared', () => setSelectedImage(null))
           )
 
           editor.requestRenderAll()
+         
           save()
         })
       } catch (error) {
@@ -573,54 +1050,50 @@ editor.on('selection:cleared', () => setSelectedImage(null))
   const applyPaperTemplate = async (template, color = paperColor) => {
     const editor = fabricCanvas.current
     if (!editor) return
-
+  
     const side = activeSide
     const left = getSideLeft(side)
-    // Remove old background objects from both pages
+  
+    // Remove only the old background of the selected page.
+    // Normal rectangles, photos, stickers and text are preserved.
     const oldBackgrounds = editor.getObjects().filter(
       (object) =>
-        object.type === 'rect' &&
-        object.isPageBackground !== true
+        object.isPageBackground === true &&
+        object.pageSide === side
     )
-
-    oldBackgrounds.forEach((object) => {
-      editor.remove(object)
-    })
-    // Remove previous background objects from this page only
-
-
-    // Create a full-page background
+  
+    oldBackgrounds.forEach((object) => editor.remove(object))
+  
+    // Create a fixed page background.
     const background = new Rect({
-      left: left,
+      left,
       top: 0,
       width: pageWidth,
       height: pageHeight,
       originX: 'left',
       originY: 'top',
-
+  
       fill: color,
       stroke: 'transparent',
       strokeWidth: 0,
-
+  
       selectable: false,
       evented: false,
       hasControls: false,
       hasBorders: false,
-
+  
       lockMovementX: true,
       lockMovementY: true,
       lockScalingX: true,
       lockScalingY: true,
       lockRotation: true,
-
+  
       isPageBackground: true,
       pageSide: side,
     })
-
+  
     editor.add(background)
-    editor.sendObjectToBack(background)
-
-    // Add paper lines
+  
     const addLine = (x1, y1, x2, y2, stroke, opacity = 0.8) => {
       const line = new Line(
         [x1, y1, x2, y2],
@@ -628,95 +1101,140 @@ editor.on('selection:cleared', () => setSelectedImage(null))
           stroke,
           opacity,
           strokeWidth: 1,
-
+  
           selectable: false,
           evented: false,
-
+  
           lockMovementX: true,
           lockMovementY: true,
-
+  
           isPageBackground: true,
           pageSide: side,
         }
       )
-
+  
       editor.add(line)
-      editor.sendObjectToBack(line)
     }
-
+  
+    // Lined paper
     if (template === 'lined' || template === 'planner') {
       for (let y = 42; y < pageHeight - 10; y += 28) {
-        addLine(left + 12, y, left + pageWidth - 12, y, '#e7cbd4')
+        addLine(
+          left + 12,
+          y,
+          left + pageWidth - 12,
+          y,
+          '#e7cbd4'
+        )
       }
     }
-
+  
+    // Grid paper
     if (template === 'grid') {
       for (let x = 20; x < pageWidth; x += 25) {
-        addLine(left + x, 0, left + x, pageHeight, '#ead8dd', 0.55)
+        addLine(
+          left + x,
+          0,
+          left + x,
+          pageHeight,
+          '#ead8dd',
+          0.55
+        )
       }
-      
+  
       for (let y = 20; y < pageHeight; y += 25) {
-        addLine(left, y, left + pageWidth, y, '#ead8dd', 0.55)
+        addLine(
+          left,
+          y,
+          left + pageWidth,
+          y,
+          '#ead8dd',
+          0.55
+        )
       }
     }
-
+  
+    // Dotted paper
     if (template === 'dotted') {
       for (let x = 22; x < pageWidth; x += 22) {
         for (let y = 22; y < pageHeight; y += 22) {
-          const dot = new Rect({
+          const dot = new Circle({
             left: left + x,
             top: y,
-            width: 2,
-            height: 2,
+            radius: 1.5,
             fill: '#dcbac6',
-
+  
             selectable: false,
             evented: false,
-
+  
             isPageBackground: true,
             pageSide: side,
           })
-
+  
           editor.add(dot)
-          editor.sendObjectToBack(dot)
         }
       }
     }
-
+  
+    // Margin paper
     if (template === 'margin') {
-      addLine(left + 48, 0, left + 48, pageHeight, '#e6aebd')
-    
+      addLine(
+        left + 48,
+        0,
+        left + 48,
+        pageHeight,
+        '#e6aebd'
+      )
+  
       for (let y = 42; y < pageHeight - 10; y += 28) {
-        addLine(left + 12, y, left + pageWidth - 12, y, '#ead8dd')
+        addLine(
+          left + 12,
+          y,
+          left + pageWidth - 12,
+          y,
+          '#ead8dd'
+        )
       }
     }
-
-    // Keep all background objects behind photos, stickers and text
+  
+    // Keep all background elements behind diary content.
     const backgrounds = editor.getObjects().filter(
       (object) =>
-        object.isPageBackground &&
+        object.isPageBackground === true &&
         object.pageSide === side
     )
-
+  
     backgrounds.reverse().forEach((object) => {
       editor.sendObjectToBack(object)
     })
-
+  
     editor.discardActiveObject()
     editor.requestRenderAll()
-
+  
     setPaperTemplate(template)
     setPaperColor(color)
-
+  
     localStorage.setItem(
       getDesignStorageKey(currentPageRef.current, side),
       JSON.stringify({ template, color })
     )
+  
+    recordHistory()
+  
+    const savedData = JSON.stringify(editor.toJSON())
 
     await saveDiaryPageToDB(
       currentPageRef.current,
-      JSON.stringify(editor.toJSON())
+      savedData
     )
+    
+    if (user) {
+      await saveDiaryPageToCloud(
+        user.id,
+        currentPageRef.current,
+        savedData
+      )
+    }
   }
 
   const selectSide = (side) => {
@@ -1068,7 +1586,37 @@ editor.on('selection:cleared', () => setSelectedImage(null))
     editor.setActiveObject(sticker)
     editor.requestRenderAll()
   }
+  // ADD WASHI TAPE
 
+  const addWashiTape = (color, pattern = 'plain') => {
+    const editor = fabricCanvas.current
+    if (!editor) return
+
+    const tape = new Rect({
+      left: getSideLeft() + 100,
+      top: 180,
+      width: 220,
+      height: 45,
+      fill: color,
+      opacity: 0.75,
+      angle: -3,
+      rx: 2,
+      ry: 2,
+      stroke: '#ffffff',
+      strokeWidth: 1,
+      transparentCorners: false,
+      cornerStyle: 'circle',
+    })
+
+    tape.set({
+      washiTape: true,
+      washiPattern: pattern,
+    })
+
+    editor.add(tape)
+    editor.setActiveObject(tape)
+    editor.requestRenderAll()
+  }
   // ADD IMAGE
 
 const addImageToCanvas = async (source, maxWidth = 350) => {
@@ -1398,6 +1946,15 @@ const applyImageMask = (shape) => {
         }
 
         await saveStickerToLibrary(stickerRecord)
+        console.log('CURRENT USER:', user)
+
+if (user) {
+  console.log('STARTING STICKER UPLOAD...')
+  await uploadStickerToCloud(user.id, stickerRecord)
+  console.log('STICKER UPLOAD SUCCESS!')
+} else {
+  console.log('NO USER — STICKER NOT UPLOADED')
+}
 
         setCustomStickers((current) => [
           stickerRecord,
@@ -1419,7 +1976,33 @@ const applyImageMask = (shape) => {
     reader.readAsDataURL(file)
     event.target.value = ''
   }
+// ADD STICKER TO COVER
 
+const addStickerToCover = async (sticker) => {
+  const editor = coverFabricCanvas.current
+  if (!editor) return
+
+  try {
+    const image = await FabricImage.fromURL(sticker.src)
+
+    image.set({
+      left: 80,
+      top: 100,
+      cornerStyle: 'circle',
+      transparentCorners: false,
+    })
+
+    image.scaleToWidth(
+      Math.min(110, image.width || 110)
+    )
+
+    editor.add(image)
+    editor.setActiveObject(image)
+    editor.requestRenderAll()
+  } catch (error) {
+    console.error('Could not add cover sticker:', error)
+  }
+}
   // ADD SAVED STICKER TO PAGE
 
   const addLibrarySticker = async (sticker) => {
@@ -1575,18 +2158,35 @@ const applyImageMask = (shape) => {
       if (
         page < 1 ||
         page > pageCountRef.current ||
-        page === currentPageRef.current
+        page === currentPageRef.current ||
+        isPageFlipping
       ) return
-
+    
+      const editor = fabricCanvas.current
+      if (!editor) return
+    
+      const oldRightPage = editor.toDataURL({
+        format: 'png',
+        left: pageWidth,
+        top: 0,
+        width: pageWidth,
+        height: pageHeight,
+      })
+    
       await saveCurrentPage()
+    
+      setFlipImage(oldRightPage)
+      setFlipDirection(
+        page > currentPageRef.current ? 'forward' : 'backward'
+      )
+      setIsPageFlipping(true)
+      setIsPageFlipping(true)
+setIsFlipReady(false)
+
+setCurrentPage(page)
+    
       setCurrentPage(page)
     }
-    <button
-  onClick={uploadExistingPages}
-  disabled={!user}
->
-  Upload to Cloud
-</button>
 
     // ADD NEW PAGE
 
@@ -1886,8 +2486,181 @@ const applyImageMask = (shape) => {
 
           </section>
 
-        ) : (
+      
+          
+) : !hasOpenedCover ? (
 
+  <section className="cover-screen">
+
+    <div className="cover-display">
+
+      <button
+        className="cover-settings-button"
+        onClick={() => setIsCoverSettingsOpen(!isCoverSettingsOpen)}
+        title="Personalize cover"
+      >
+        ⚙
+      </button>
+
+      <div
+        className="custom-diary-cover"
+        style={{
+          backgroundColor: coverColor,
+          color: coverTextColor,
+        }}
+      >
+        <div className="custom-cover-border">
+
+          <canvas
+            ref={coverCanvasElement}
+            width={336}
+            height={440}
+          />
+
+          <div
+            className="cover-title-overlay"
+            style={{ fontFamily: coverFont }}
+          >
+           <h1 style={{ fontFamily: coverFont }}>{coverTitle}</h1>
+            <p>{coverSubtitle}</p>
+          </div>
+
+        </div>
+      </div>
+
+      <button
+        className="open-diary-button"
+        onClick={() => setHasOpenedCover(true)}
+      >
+        Open My Diary
+      </button>
+
+    </div>
+
+    {isCoverSettingsOpen && (
+      <div className="cover-editor-tools">
+
+        <button
+          className="cover-settings-close"
+          onClick={() => setIsCoverSettingsOpen(false)}
+        >
+          ×
+        </button>
+
+        <h2>Personalize Your Cover</h2>
+
+        <label>DIARY TITLE</label>
+        <input
+          value={coverTitle}
+          onChange={(e) => {
+            setCoverTitle(e.target.value)
+            localStorage.setItem('dear-diary-cover-title', e.target.value)
+          }}
+        />
+
+        <label>SUBTITLE</label>
+        <input
+          value={coverSubtitle}
+          onChange={(e) => {
+            setCoverSubtitle(e.target.value)
+            localStorage.setItem('dear-diary-cover-subtitle', e.target.value)
+          }}
+        />
+
+        <label>COVER COLOR</label>
+        <input
+          type="color"
+          value={coverColor}
+          onChange={(e) => {
+            setCoverColor(e.target.value)
+            localStorage.setItem('dear-diary-cover-color', e.target.value)
+          }}
+        />
+
+        <label>TEXT COLOR</label>
+        <input
+          type="color"
+          value={coverTextColor}
+          onChange={(e) => {
+            setCoverTextColor(e.target.value)
+            localStorage.setItem('dear-diary-cover-text', e.target.value)
+          }}
+        />
+
+        <label>FONT</label>
+        <select
+          value={coverFont}
+          onChange={(e) => {
+            setCoverFont(e.target.value)
+            localStorage.setItem('dear-diary-cover-font', e.target.value)
+          }}
+        >
+          <option value="Anastasia Script">Anastasia Script</option>
+          <option value="Cormorant Garamond">Cormorant Garamond</option>
+          <option value="Playfair Display">Playfair Display</option>
+          <option value="Georgia">Georgia</option>
+        </select>
+
+        <label>ADD A PHOTO</label>
+        <input
+          ref={coverImageInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            if (!file) return
+
+            const reader = new FileReader()
+
+            reader.onload = async () => {
+              console.log('STICKER HANDLER STARTED')
+              
+              try {
+                const image = await FabricImage.fromURL(reader.result)
+                const editor = coverFabricCanvas.current
+
+                if (!editor) return
+
+                image.set({ left: 70, top: 80 })
+                image.scaleToWidth(Math.min(150, image.width || 150))
+
+                editor.add(image)
+                editor.setActiveObject(image)
+                editor.requestRenderAll()
+              } catch (error) {
+                console.error(error)
+                alert('Could not add this photo.')
+              }
+            }
+
+            reader.readAsDataURL(file)
+            e.target.value = ''
+          }}
+        />
+
+        <label>YOUR SAVED STICKERS</label>
+
+        <div className="cover-sticker-library">
+          {customStickers.map((sticker) => (
+            <button
+              key={sticker.id}
+              type="button"
+              onClick={() => addStickerToCover(sticker)}
+              title={sticker.name}
+            >
+              <img src={sticker.src} alt={sticker.name} />
+            </button>
+          ))}
+        </div>
+
+      </div>
+    )}
+
+  </section>
+
+) : (
+
+  
           /* DIARY EDITOR */
 
           <section className="editor">
@@ -1926,6 +2699,85 @@ const applyImageMask = (shape) => {
               <aside className="tool-sidebar">
 
                 <h3>MY LITTLE TOOLS ꫂ᭪݁</h3>
+                <div className="paper-design-controls">
+
+  <h3>PAGE BACKGROUND</h3>
+
+  <label>SELECT PAGE</label>
+
+  <div>
+    <button
+      onClick={() => selectSide('left')}
+      style={{
+        background: activeSide === 'left' ? '#ffc0cb' : '#fff0f5'
+      }}
+    >
+      Left Page
+    </button>
+
+    <button
+      onClick={() => selectSide('right')}
+      style={{
+        background: activeSide === 'right' ? '#ffc0cb' : '#fff0f5'
+      }}
+    >
+      Right Page
+    </button>
+  </div>
+
+  <label>PAPER COLOR</label>
+
+  <input
+    type="color"
+    value={paperColor}
+    onChange={(e) =>
+      applyPaperTemplate(paperTemplate, e.target.value)
+    }
+  />
+
+  <div className="paper-color-presets">
+    {[
+      '#fffafa',
+      '#fff0f5',
+      '#ffc0cb',
+      '#fce4ec',
+      '#f7e8ff',
+      '#eaf4f4',
+      '#fff3e6',
+      '#f5f0e8'
+    ].map((color) => (
+      <button
+        key={color}
+        onClick={() => applyPaperTemplate(paperTemplate, color)}
+        style={{
+          backgroundColor: color,
+          width: '28px',
+          height: '28px',
+          borderRadius: '50%',
+          border: '1px solid #e5b8c8',
+          padding: 0
+        }}
+        title={color}
+      />
+    ))}
+  </div>
+
+  <label>PAPER STYLE</label>
+
+  <select
+    value={paperTemplate}
+    onChange={(e) =>
+      applyPaperTemplate(e.target.value, paperColor)
+    }
+  >
+    <option value="plain">Plain</option>
+    <option value="lined">Lined</option>
+    <option value="grid">Grid</option>
+    <option value="dotted">Dotted</option>
+    <option value="margin">Margin</option>
+  </select>
+
+</div>
 
             
                  <div className="page-size-controls">
@@ -2070,7 +2922,26 @@ onChange={uploadPhoto}
                 </div>
 
                 <div className="tool-divider" />
+                <h3>WASHI TAPE</h3>
 
+<div className="washi-tape-grid">
+  {[
+    { color: '#ffc0cb', pattern: 'pink' },
+    { color: '#e8c4d8', pattern: 'rose' },
+    { color: '#d8c9f0', pattern: 'lavender' },
+    { color: '#c5e3df', pattern: 'mint' },
+    { color: '#f5dfb5', pattern: 'cream' },
+    { color: '#f4b8b8', pattern: 'peach' },
+  ].map((tape, index) => (
+    <button
+      key={index}
+      className="washi-tape-button"
+      style={{ backgroundColor: tape.color }}
+      onClick={() => addWashiTape(tape.color, tape.pattern)}
+      title="Add Washi Tape"
+    />
+  ))}
+</div>
                 <h3>MY STICKER LIBRARY</h3>
                 <div className="sticker-upload-box">
 
@@ -2202,6 +3073,15 @@ onChange={uploadPhoto}
               {/* NOTEBOOK CANVAS */}
 
               <div className="canvas-area">
+              <div className="undo-redo-controls">
+  <button onClick={undo} disabled={!canUndo}>
+    ↶ Undo
+  </button>
+
+  <button onClick={redo} disabled={!canRedo}>
+    ↷ Redo
+  </button>
+</div>
 
               <div
   className="book-container page-turn-animation"
@@ -2212,6 +3092,18 @@ onChange={uploadPhoto}
   }}
 >
                   <canvas ref={canvasElement} />
+                  {flipImage && isFlipReady && (
+  <img
+    src={flipImage}
+    className={`page-flip-sheet ${flipDirection}`}
+    alt=""
+    onAnimationEnd={() => {
+      setIsPageFlipping(false)
+      setIsFlipReady(false)
+      setFlipImage(null)
+    }}
+  />
+)}
                   <div className="book-gutter" />
                 </div>
 
@@ -2222,42 +3114,51 @@ onChange={uploadPhoto}
 
                 {/* PAGE NAVIGATION */}
 
-                <div className="page-navigation">
+                
+<div className="page-navigation">
 
-                  <button
-                    onClick={() => goToPage(currentPage - 1)}
-                    disabled={currentPage <= 1}
-                  >
-                    Previous
-                  </button>
+  <button
+    onClick={() => goToPage(currentPage - 1)}
+    disabled={currentPage <= 1}
+  >
+    Previous
+  </button>
 
-                  <span>
-                    Pages {currentPage * 2 - 1} – {currentPage * 2}
-                  </span>
+  <span>
+    Pages {currentPage * 2 - 1} – {currentPage * 2}
+  </span>
 
-                  <button onClick={addNewPage}>
-  + New Page
-</button>
+  <button
+    onClick={() => goToPage(currentPage + 1)}
+    disabled={currentPage >= pageCount}
+  >
+    Next
+  </button>
 
-<button
-  onClick={uploadExistingPages}
-  disabled={!user}
->
-  Upload to Cloud
-</button>
+  <button onClick={addNewPage}>
+    + New Page
+  </button>
 
-<button
-  onClick={() => goToPage(currentPage + 1)}
-  disabled={currentPage >= pageCount}
->
-  Next
-</button>
+  <button onClick={deleteCurrentPage}>
+    Delete Page
+  </button>
 
-                  <button onClick={deleteCurrentPage}>
-                    Delete Page
-                  </button>
+  <button
+    onClick={uploadExistingPages}
+    disabled={!user}
+  >
+    Upload to Cloud
+  </button>
 
-                </div>
+  <button
+    onClick={uploadExistingStickers}
+    disabled={!user}
+  >
+    Upload Stickers
+  </button>
+
+</div>
+```
 
                 {/* PAGE OVERVIEW */}
 
@@ -2330,4 +3231,4 @@ onChange={uploadPhoto}
   )
 }
 
-export default App
+export default App 
