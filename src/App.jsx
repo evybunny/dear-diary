@@ -251,7 +251,6 @@ useEffect(() => {
     data: { subscription },
   } = supabase.auth.onAuthStateChange((_event, session) => {
     setUser(session?.user ?? null)
-    setIsOpen(!!session)
   })
 
   return () => subscription.unsubscribe()
@@ -1087,7 +1086,7 @@ editor.on('selection:cleared', () => setSelectedImage(null))
       fabricCanvas.current = null
       editor.dispose()
     }
-  }, [isOpen, currentPage, pageWidth, pageHeight])
+  }, [isOpen, hasOpenedCover, currentPage, pageWidth, pageHeight])
 
   // PAGE-SIDE HELPERS AND PAPER TEMPLATES
 
