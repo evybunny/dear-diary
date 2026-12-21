@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { supabase } from './supabase'
 import {
   Canvas,
   StaticCanvas,
@@ -202,6 +203,24 @@ function App()
  {
   const [password, setPassword] = useState('')
   const [isOpen, setIsOpen] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+const [username, setUsername] = useState('')
+const [email, setEmail] = useState('')
+const [loginIdentifier, setLoginIdentifier] = useState('')
+const [confirmPassword, setConfirmPassword] = useState('')
+const [authLoading, setAuthLoading] = useState(false)
+const [authMessage, setAuthMessage] = useState('')
+const [user, setUser] = useState(null)
+useEffect(() => {
+  const {
+    data: { subscription },
+  } = supabase.auth.onAuthStateChange((_event, session) => {
+    setUser(session?.user ?? null)
+    setIsOpen(!!session)
+  })
+
+  return () => subscription.unsubscribe()
+}, [])
 
   const [pageCount, setPageCount] = useState(() => {
     const savedCount = Number(localStorage.getItem(STORAGE_KEY))
@@ -223,6 +242,84 @@ const [pageHeight, setPageHeight] = useState(600)
 const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
 
   const [customStickers, setCustomStickers] = useState([])
+  const uploadExistingPages = async () => {
+    if (!user) {
+      alert('Please log in first.')
+      return
+    }
+  
+    try {
+      for (let page = 1; page <= pageCount; page++) {
+        const data = await getDiaryPageFromDB(page)
+  
+        if (!data) continue
+  
+        await saveDiaryPageToCloud(user.id, page, data)
+      }
+  
+      alert('Your diary pages have been uploaded successfully!')
+    } catch (error) {
+      console.error('Cloud upload failed:', error)
+      alert(`Upload failed: ${error.message}`)
+    }
+  }
+  const handleAuth = async () => {
+    setAuthMessage('')
+  
+    if (authMode === 'signup') {
+      if (!username.trim() || !email.trim() || !password || !confirmPassword) {
+        setAuthMessage('Please fill in all fields.')
+        return
+      }
+  
+      if (password !== confirmPassword) {
+        setAuthMessage('Passwords do not match.')
+        return
+      }
+  
+      if (password.length < 8) {
+        setAuthMessage('Password must be at least 8 characters.')
+        return
+      }
+    }
+  
+    setAuthLoading(true)
+  
+    try {
+      if (authMode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: {
+              username: username.trim(),
+            },
+          },
+        })
+  
+        if (error) throw error
+  
+        if (data.session) {
+          setIsOpen(true)
+        } else {
+          setAuthMessage('Please check your email to confirm your account.')
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        })
+  
+        if (error) throw error
+  
+        setIsOpen(true)
+      }
+    } catch (error) {
+      setAuthMessage(error.message)
+    } finally {
+      setAuthLoading(false)
+    }
+  }
   const [stickerCategory, setStickerCategory] = useState('Coquette')
   const [libraryCategory, setLibraryCategory] = useState('All')
 
@@ -285,11 +382,39 @@ const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
 
     loadPreviews()
 
-    return () => {
+   return ( ) => {
       cancelled = true
     }
   }, [pageCount, isOpen])
-
+  const saveDiaryPageToCloud = async (userId, page, data) => {
+    const { error } = await supabase
+      .from('diary_pages')
+      .upsert(
+        {
+          user_id: userId,
+          page_number: page,
+          data: JSON.parse(data),
+          updated_at: new Date().toISOString(),
+        },
+        {
+          onConflict: 'user_id,page_number',
+        }
+      )
+  
+    if (error) throw error
+  }
+  const getDiaryPageFromCloud = async (userId, page) => {
+    const { data, error } = await supabase
+      .from('diary_pages')
+      .select('data')
+      .eq('user_id', userId)
+      .eq('page_number', page)
+      .maybeSingle()
+  
+    if (error) throw error
+  
+    return data?.data ? JSON.stringify(data.data) : null
+  }
   // LOAD STICKER LIBRARY
 
   useEffect(() => {
@@ -332,7 +457,15 @@ const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 })
 
     const initialize = async () => {
       try {
-        let saved = await getDiaryPageFromDB(currentPage)
+        let saved = null
+
+if (user) {
+  saved = await getDiaryPageFromCloud(user.id, currentPage)
+}
+
+if (!saved) {
+  saved = await getDiaryPageFromDB(currentPage)
+}
 
         if (!saved) {
           saved = localStorage.getItem(pageStorageKey)
@@ -1402,6 +1535,13 @@ const applyImageMask = (shape) => {
         const savedData = JSON.stringify(editor.toJSON())
 
         await saveDiaryPageToDB(currentPageRef.current, savedData)
+        if (user) {
+          await saveDiaryPageToCloud(
+            user.id,
+            currentPageRef.current,
+            savedData
+          )
+        }
 
         alert(`Page ${currentPageRef.current} has been saved!`)
       } catch (error) {
@@ -1441,6 +1581,13 @@ const applyImageMask = (shape) => {
       await saveCurrentPage()
       setCurrentPage(page)
     }
+    <button
+  onClick={uploadExistingPages}
+  disabled={!user}
+>
+  Upload to Cloud
+</button>
+
     // ADD NEW PAGE
 
     const addNewPage = async () => {
@@ -1658,29 +1805,80 @@ const applyImageMask = (shape) => {
 
             <div className="login">
 
-              <label>YOUR PRIVATE DIARY</label>
+<div className="auth-tabs">
+  <button
+    className={authMode === 'login' ? 'active' : ''}
+    onClick={() => {
+      setAuthMode('login')
+      setAuthMessage('')
+    }}
+  >
+    LOGIN
+  </button>
 
-              <input
-                type="password"
-                placeholder="Enter your password..."
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && password.trim()) {
-                    setIsOpen(true)
-                  }
-                }}
-              />
+  <button
+    className={authMode === 'signup' ? 'active' : ''}
+    onClick={() => {
+      setAuthMode('signup')
+      setAuthMessage('')
+    }}
+  >
+    CREATE ACCOUNT
+  </button>
+</div>
 
-              <button
-                onClick={() => {
-                  if (password.trim()) setIsOpen(true)
-                }}
-              >
-                Open my diary ♡
-              </button>
+<label>
+  {authMode === 'login' ? 'YOUR PRIVATE DIARY' : 'CREATE YOUR ACCOUNT'}
+</label>
 
-            </div>
+{authMode === 'signup' && (
+  <input
+    type="text"
+    placeholder="Choose a username..."
+    value={username}
+    onChange={(e) => setUsername(e.target.value)}
+  />
+)}
+
+<input
+  type="email"
+  placeholder="Your email address..."
+  value={email}
+  onChange={(e) => setEmail(e.target.value)}
+/>
+
+<input
+  type="password"
+  placeholder="Enter your password..."
+  value={password}
+  onChange={(e) => setPassword(e.target.value)}
+/>
+
+{authMode === 'signup' && (
+  <input
+    type="password"
+    placeholder="Confirm your password..."
+    value={confirmPassword}
+    onChange={(e) => setConfirmPassword(e.target.value)}
+  />
+)}
+
+{authMessage && (
+  <p className="auth-message">{authMessage}</p>
+)}
+
+<button
+  onClick={handleAuth}
+  disabled={authLoading}
+>
+  {authLoading
+    ? 'Please wait...'
+    : authMode === 'login'
+      ? 'Open my diary ♡'
+      : 'Create my account ♡'}
+</button>
+
+</div>
 
             <footer>
               MADE WITH LOVE, JUST FOR YOU
@@ -2038,15 +2236,22 @@ onChange={uploadPhoto}
                   </span>
 
                   <button onClick={addNewPage}>
-                    + New Page
-                  </button>
+  + New Page
+</button>
 
-                  <button
-                    onClick={() => goToPage(currentPage + 1)}
-                    disabled={currentPage >= pageCount}
-                  >
-                    Next
-                  </button>
+<button
+  onClick={uploadExistingPages}
+  disabled={!user}
+>
+  Upload to Cloud
+</button>
+
+<button
+  onClick={() => goToPage(currentPage + 1)}
+  disabled={currentPage >= pageCount}
+>
+  Next
+</button>
 
                   <button onClick={deleteCurrentPage}>
                     Delete Page
