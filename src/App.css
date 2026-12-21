@@ -1274,3 +1274,133 @@ footer {
     right: -28px;
   }
 }
+
+/* MOBILE STICKER OVERFLOW FIX */
+
+@media (max-width: 700px) {
+  .editor {
+    width: 100%;
+    min-width: 0;
+    padding: 10px;
+    overflow-x: hidden;
+  }
+
+  .editor-workspace {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    gap: 16px;
+  }
+
+  .tool-sidebar {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    padding: 16px 12px;
+    overflow: hidden;
+  }
+
+  .custom-sticker-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    min-width: 0;
+    gap: 8px;
+    padding: 0;
+  }
+
+  .custom-sticker-item {
+    width: 100%;
+    min-width: 0;
+    aspect-ratio: 1;
+    overflow: hidden;
+  }
+
+  .custom-sticker-add {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 3px;
+  }
+
+  .custom-sticker-add img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .custom-sticker-delete {
+    top: 2px;
+    right: 2px;
+  }
+}
+/* DESKTOP STICKER GRID OVERFLOW FIX */
+
+.tool-sidebar {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.custom-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.custom-sticker-item {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.custom-sticker-add {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* DESKTOP SCROLLABLE TOOL PANEL */
+
+@media (min-width: 701px) {
+  .editor {
+    height: 100vh;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .editor-header {
+    flex-shrink: 0;
+  }
+
+  .editor-workspace {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    align-items: stretch;
+  }
+
+  .tool-sidebar {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #f3d4dd #fff0f5;
+  }
+
+  .canvas-area {
+    min-height: 0;
+    overflow: auto;
+  }
+}
