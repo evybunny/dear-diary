@@ -604,6 +604,15 @@ const getCoverFromCloud = async (userId) => {
   
     return data?.data ? JSON.stringify(data.data) : null
   }
+  const deleteDiaryPageFromCloud = async (userId, page) => {
+    const { error } = await supabase
+      .from('diary_pages')
+      .delete()
+      .eq('user_id', userId)
+      .eq('page_number', page)
+  
+    if (error) throw error
+  }
   const uploadStickerToCloud = async (userId, sticker) => {
     const response = await fetch(sticker.src)
     const blob = await response.blob()
@@ -2255,38 +2264,48 @@ setCurrentPage(page)
 
     // DELETE CURRENT PAGE
 
-    const deleteCurrentPage = async () => {
-      if (pageCountRef.current <= 1) {
-        alert('Your diary must have at least one double-page spread.')
-        return
+const deleteCurrentPage = async () => {
+  if (pageCountRef.current <= 1) {
+    alert('Your diary must have at least one double-page spread.')
+    return
+  }
+
+  const confirmed = window.confirm(
+    `Delete double-page spread ${currentPageRef.current}? This cannot be undone.`
+  )
+
+  if (!confirmed) return
+
+  const deletedPage = currentPageRef.current
+  const oldCount = pageCountRef.current
+
+  skipCurrentCleanupSave.current = true
+
+  try {
+    // Move later pages backwards, starting from the end.
+    for (let page = deletedPage; page < oldCount; page++) {
+      let nextPageData = await getDiaryPageFromDB(page + 1)
+
+      if (!nextPageData && user) {
+        nextPageData = await getDiaryPageFromCloud(user.id, page + 1)
       }
 
-      const confirmed = window.confirm(
-        `Delete double-page spread ${currentPageRef.current}? This cannot be undone.`
-      )
+      if (nextPageData) {
+        await saveDiaryPageToDB(page, nextPageData)
 
-      if (!confirmed) return
-
-      const deletedPage = currentPageRef.current
-      const oldCount = pageCountRef.current
-
-      skipCurrentCleanupSave.current = true
-
-      try {
-        for (let page = deletedPage; page < oldCount; page += 1) {
-          const nextPageData = await getDiaryPageFromDB(page + 1)
-
-          if (nextPageData) {
-            await saveDiaryPageToDB(page, nextPageData)
-          }
+        if (user) {
+          await saveDiaryPageToCloud(user.id, page, nextPageData)
         }
-
+      } else {
         const db = await openDiaryDatabase()
 
         await new Promise((resolve, reject) => {
-          const transaction = db.transaction(DIARY_STORE_NAME, 'readwrite')
+          const transaction = db.transaction(
+            DIARY_STORE_NAME,
+            'readwrite'
+          )
 
-          transaction.objectStore(DIARY_STORE_NAME).delete(oldCount)
+          transaction.objectStore(DIARY_STORE_NAME).delete(page)
 
           transaction.oncomplete = resolve
           transaction.onerror = () => reject(transaction.error)
@@ -2294,17 +2313,48 @@ setCurrentPage(page)
 
         db.close()
 
-        const newCount = oldCount - 1
-        const destinationPage = Math.min(deletedPage, newCount)
-
-        setPageCount(newCount)
-        setCurrentPage(destinationPage)
-      } catch (error) {
-        console.error('Could not delete diary page:', error)
-        alert('The page could not be deleted. Please try again.')
-        skipCurrentCleanupSave.current = false
+        if (user) {
+          await deleteDiaryPageFromCloud(user.id, page)
+        }
       }
     }
+
+    // Delete the old last page from local storage.
+    const db = await openDiaryDatabase()
+
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction(
+        DIARY_STORE_NAME,
+        'readwrite'
+      )
+
+      transaction.objectStore(DIARY_STORE_NAME).delete(oldCount)
+
+      transaction.oncomplete = resolve
+      transaction.onerror = () => reject(transaction.error)
+    })
+
+    db.close()
+
+    // Delete the old last page from the cloud.
+    if (user) {
+      await deleteDiaryPageFromCloud(user.id, oldCount)
+    }
+
+    // Update page count and navigate.
+    const newCount = oldCount - 1
+    const destinationPage = Math.min(deletedPage, newCount)
+
+    setPageCount(newCount)
+    setCurrentPage(destinationPage)
+
+  } catch (error) {
+    console.error('Could not delete diary page:', error)
+    alert('The page could not be deleted. Please try again.')
+  } finally {
+    skipCurrentCleanupSave.current = false
+  }
+}
     // EXPORT PNG
 
     const exportDiary = () => {
