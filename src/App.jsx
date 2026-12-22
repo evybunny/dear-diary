@@ -2289,6 +2289,30 @@ const saveCurrentPage = async () => {
   }
 }
 
+// MOVE BETWEEN EXISTING PAGES
+const goToPage = async (targetPage) => {
+  const requestedPage = Number(targetPage)
+
+  if (
+    !Number.isInteger(requestedPage) ||
+    requestedPage < 1 ||
+    requestedPage > pageCountRef.current ||
+    requestedPage === currentPageRef.current
+  ) {
+    return
+  }
+
+  try {
+    // Save the page currently on screen before changing the page state.
+    await saveCurrentPage()
+    setActiveSide('left')
+    setCurrentPage(requestedPage)
+  } catch (error) {
+    console.error('Could not change diary page:', error)
+    alert(`Could not open that page: ${error?.message || error}`)
+  }
+}
+
 // ADD NEW PAGE
 const addNewPage = async () => {
   try {
