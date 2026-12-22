@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabase'
 import {
   Canvas,
-  StaticCanvas,
   FabricImage,
   IText,
   Rect,
@@ -35,30 +34,10 @@ FabricObject.customProperties = [
   'washiPattern',
 ]
 
-const createPageThumbnail = async (savedData) => {
-  const element = document.createElement('canvas')
-
-  const previewCanvas = new StaticCanvas(element, {
-    width: BOOK_WIDTH,
-    height: BOOK_HEIGHT,
-    backgroundColor: '#fffafa',
-  })
-
-  try {
-    if (savedData) {
-      await previewCanvas.loadFromJSON(JSON.parse(savedData))
-    }
-
-    previewCanvas.requestRenderAll()
-
-    return previewCanvas.toDataURL({
-      format: 'png',
-      multiplier: 0.18,
-    })
-  } finally {
-    previewCanvas.dispose()
-  }
-}
+// Page previews are intentionally disabled for now. Exporting a Fabric canvas
+// with cross-origin sticker images can throw SecurityError in Safari and
+// interrupt page creation. The diary data itself is still saved normally.
+const createPageThumbnail = async (_savedData) => null
 
 // STICKER DATABASE
 
