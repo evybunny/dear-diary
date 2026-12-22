@@ -132,7 +132,7 @@ const openDiaryDatabase = () =>
 
       if (!db.objectStoreNames.contains(DIARY_STORE_NAME)) {
         db.createObjectStore(DIARY_STORE_NAME, {
-          keyPath: 'page'
+          keyPath: 'page',
         })
       }
     }
@@ -145,15 +145,12 @@ const saveDiaryPageToDB = async (page, data) => {
   const db = await openDiaryDatabase()
 
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(
-      DIARY_STORE_NAME,
-      'readwrite'
-    )
+    const transaction = db.transaction(DIARY_STORE_NAME, 'readwrite')
 
     transaction.objectStore(DIARY_STORE_NAME).put({
       page,
       data,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
     })
 
     transaction.oncomplete = () => {
@@ -162,6 +159,11 @@ const saveDiaryPageToDB = async (page, data) => {
     }
 
     transaction.onerror = () => {
+      db.close()
+      reject(transaction.error)
+    }
+
+    transaction.onabort = () => {
       db.close()
       reject(transaction.error)
     }
@@ -172,63 +174,75 @@ const getDiaryPageFromDB = async (page) => {
   const db = await openDiaryDatabase()
 
   return new Promise((resolve, reject) => {
-    const request = db
-      .transaction(DIARY_STORE_NAME, 'readonly')
-      .objectStore(DIARY_STORE_NAME)
-      .get(page)
+    const transaction = db.transaction(DIARY_STORE_NAME, 'readonly')
+    const request = transaction.objectStore(DIARY_STORE_NAME).get(page)
 
     request.onsuccess = () => {
+      const result = request.result?.data ?? null
       db.close()
-      resolve(request.result?.data || null)
+      resolve(result)
     }
 
     request.onerror = () => {
       db.close()
       reject(request.error)
     }
+
+    transaction.onabort = () => {
+      db.close()
+      reject(transaction.error)
+    }
   })
-  const deleteDiaryPageFromDB = async (page) => {
-    const db = await openDiaryDatabase()
-  
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction(
-        DIARY_STORE_NAME,
-        'readwrite'
-      )
-  
-      transaction.objectStore(DIARY_STORE_NAME).delete(page)
-  
-      transaction.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-  
-      transaction.onerror = () => {
-        db.close()
-        reject(transaction.error)
-      }
-    })
-  }
 }
+
+const deleteDiaryPageFromDB = async (page) => {
+  const db = await openDiaryDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(DIARY_STORE_NAME, 'readwrite')
+    transaction.objectStore(DIARY_STORE_NAME).delete(page)
+
+    transaction.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+
+    transaction.onerror = () => {
+      db.close()
+      reject(transaction.error)
+    }
+
+    transaction.onabort = () => {
+      db.close()
+      reject(transaction.error)
+    }
+  })
+}
+
 const deleteStickerFromLibrary = async (id) => {
   const db = await openStickerDatabase()
 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STICKER_STORE_NAME, 'readwrite')
-
     transaction.objectStore(STICKER_STORE_NAME).delete(id)
 
     transaction.oncomplete = () => {
-      resolve()
       db.close()
+      resolve()
     }
 
     transaction.onerror = () => {
-      reject(transaction.error)
       db.close()
+      reject(transaction.error)
+    }
+
+    transaction.onabort = () => {
+      db.close()
+      reject(transaction.error)
     }
   })
 }
+
 function App()
  {
   const [password, setPassword] = useState('')
@@ -885,7 +899,53 @@ useEffect(() => {
 
       if (design) {
         if (design.canvas) {
-          await coverEditor.loadFromJSON(design.canvas)
+          // Older cover designs may contain expired Supabase signed URLs.
+          // Refresh those URLs from their permanent Storage object paths.
+          let canvasDesign = design.canvas
+
+          if (user && Array.isArray(canvasDesign.objects)) {
+            canvasDesign = {
+              ...canvasDesign,
+              objects: await Promise.all(
+                canvasDesign.objects.map(async (object) => {
+                  if (
+                    typeof object.src !== 'string' ||
+                    !object.src.includes('/storage/v1/object/sign/diary-assets/')
+                  ) {
+                    return object
+                  }
+
+                  try {
+                    const savedUrl = new URL(object.src)
+                    const marker = '/storage/v1/object/sign/diary-assets/'
+                    const markerIndex = savedUrl.pathname.indexOf(marker)
+                    if (markerIndex === -1) return object
+
+                    const storagePath = decodeURIComponent(
+                      savedUrl.pathname.slice(markerIndex + marker.length)
+                    )
+
+                    const { data: refreshed, error: refreshError } =
+                      await supabase.storage
+                        .from('diary-assets')
+                        .createSignedUrl(storagePath, 3600)
+
+                    if (refreshError || !refreshed?.signedUrl) {
+                      console.warn('Could not refresh a saved cover sticker URL:', refreshError)
+                      return object
+                    }
+
+                    return { ...object, src: refreshed.signedUrl }
+                  } catch (refreshError) {
+                    console.warn('Could not refresh a saved cover sticker URL:', refreshError)
+                    return object
+                  }
+                })
+              ),
+            }
+          }
+
+          await coverEditor.loadFromJSON(canvasDesign)
 
           if (design.title) setCoverTitle(design.title)
           if (design.subtitle) setCoverSubtitle(design.subtitle)
@@ -2065,7 +2125,22 @@ const addStickerToCover = async (sticker) => {
   if (!editor) return
 
   try {
-    const image = await FabricImage.fromURL(sticker.src)
+    // Embed the sticker bytes in the cover design. The sticker library may
+    // supply a temporary Supabase signed URL that expires after one hour.
+    const response = await fetch(sticker.src)
+    if (!response.ok) {
+      throw new Error(`Sticker image request failed (${response.status}).`)
+    }
+
+    const blob = await response.blob()
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error || new Error('Could not read sticker image.'))
+      reader.readAsDataURL(blob)
+    })
+
+    const image = await FabricImage.fromURL(dataUrl)
 
     image.set({
       left: 80,
@@ -2074,15 +2149,13 @@ const addStickerToCover = async (sticker) => {
       transparentCorners: false,
     })
 
-    image.scaleToWidth(
-      Math.min(110, image.width || 110)
-    )
-
+    image.scaleToWidth(Math.min(110, image.width || 110))
     editor.add(image)
     editor.setActiveObject(image)
     editor.requestRenderAll()
   } catch (error) {
     console.error('Could not add cover sticker:', error)
+    alert(`Could not add this cover sticker: ${error?.message || error}`)
   }
 }
   // ADD SAVED STICKER TO PAGE
@@ -2217,88 +2290,56 @@ const addStickerToCover = async (sticker) => {
 
     // PAGE NAVIGATION
 
-    const saveCurrentPage = async () => {
-      const editor = fabricCanvas.current
-      if (!editor) return
+    
+const saveCurrentPage = async () => {
+  const editor = fabricCanvas.current
+  if (!editor) throw new Error('The diary editor is not ready.')
 
-      const savedData = JSON.stringify(editor.toJSON())
+  // Save the actual page data only. Do not export a canvas thumbnail here:
+  // Safari can reject toDataURL() when a page contains cross-origin images.
+  const savedData = JSON.stringify(editor.toJSON())
 
-      await saveDiaryPageToDB(
-        currentPageRef.current,
-        savedData
-      )
+  await saveDiaryPageToDB(currentPageRef.current, savedData)
 
-      if (user) {
-        await saveDiaryPageToCloud(
-          user.id,
-          currentPageRef.current,
-          savedData
-        )
-      }
-
-      const thumbnail = await createPageThumbnail(savedData)
-
-      setPagePreviews((current) => ({
-        ...current,
-        [currentPageRef.current]: thumbnail,
-      }))
+  if (user) {
+    try {
+      await saveDiaryPageToCloud(user.id, currentPageRef.current, savedData)
+    } catch (cloudError) {
+      console.warn('Page saved locally, but cloud sync failed:', cloudError)
     }
+  }
+}
 
-    const goToPage = async (page) => {
-      if (
-        page < 1 ||
-        page > pageCountRef.current ||
-        page === currentPageRef.current ||
-        isPageFlipping
-      ) return
-    
-      const editor = fabricCanvas.current
-      if (!editor) return
-    
-      const oldRightPage = editor.toDataURL({
-        format: 'png',
-        left: pageWidth,
-        top: 0,
-        width: pageWidth,
-        height: pageHeight,
-      })
-    
-      await saveCurrentPage()
-    
-      setFlipImage(oldRightPage)
-      setFlipDirection(
-        page > currentPageRef.current ? 'forward' : 'backward'
-      )
-      setIsPageFlipping(true)
-      setIsPageFlipping(true)
-setIsFlipReady(false)
-
-setCurrentPage(page)
-    
-      setCurrentPage(page)
-    }
-
-   // ADD NEW PAGE
-
+// ADD NEW PAGE
 const addNewPage = async () => {
   try {
     await saveCurrentPage()
 
     const newPage = pageCountRef.current + 1
+    const editor = fabricCanvas.current
 
-    // Remove any stale data at the new page number.
-    await deleteDiaryPageFromDB(newPage)
+    // Create a genuinely blank record instead of deleting and reopening a
+    // possibly stale record. This also prevents deleted-page content returning.
+    const blankPage = editor.toJSON()
+    blankPage.objects = []
+    blankPage.background = '#fffafa'
+    const blankPageData = JSON.stringify(blankPage)
+
+    await saveDiaryPageToDB(newPage, blankPageData)
 
     if (user) {
-      await deleteDiaryPageFromCloud(user.id, newPage)
+      try {
+        await saveDiaryPageToCloud(user.id, newPage, blankPageData)
+      } catch (cloudError) {
+        console.warn('New page created locally, but cloud sync failed:', cloudError)
+      }
     }
 
     setPageCount(newPage)
     setCurrentPage(newPage)
-
   } catch (error) {
     console.error('Could not create new page:', error)
-    alert('Could not create a new page. Please try again.')
+    alert(`Could not create a new page: ${error?.message || error}`)
   }
 }
 
