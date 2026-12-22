@@ -277,6 +277,7 @@ useEffect(() => {
   })
 
   const [currentPage, setCurrentPage] = useState(1)
+  const [isAddingPage, setIsAddingPage] = useState(false)
   const [flipImage, setFlipImage] = useState(null)
 const [flipDirection, setFlipDirection] = useState('forward')
 const [isFlipReady, setIsFlipReady] = useState(false)
@@ -407,6 +408,7 @@ const restoringHistoryRef = useRef(false)
 
   const currentPageRef = useRef(1)
   const pageCountRef = useRef(pageCount)
+  const isAddingPageRef = useRef(false)
   const skipCurrentCleanupSave = useRef(false)
   const recordHistory = () => {
     if (restoringHistoryRef.current) return
@@ -2315,11 +2317,18 @@ const goToPage = async (targetPage) => {
 
 // ADD NEW PAGE
 const addNewPage = async () => {
+  // Prevent rapid/double clicks from starting two page-creation operations.
+  if (isAddingPageRef.current) return
+
+  isAddingPageRef.current = true
+  setIsAddingPage(true)
+
   try {
     await saveCurrentPage()
 
     const newPage = pageCountRef.current + 1
     const editor = fabricCanvas.current
+    if (!editor) throw new Error('The diary editor is not ready.')
 
     // Create a genuinely blank record instead of deleting and reopening a
     // possibly stale record. This also prevents deleted-page content returning.
@@ -2338,11 +2347,16 @@ const addNewPage = async () => {
       }
     }
 
+    // Update the ref immediately so a second operation cannot reuse this number.
+    pageCountRef.current = newPage
     setPageCount(newPage)
     setCurrentPage(newPage)
   } catch (error) {
     console.error('Could not create new page:', error)
     alert(`Could not create a new page: ${error?.message || error}`)
+  } finally {
+    isAddingPageRef.current = false
+    setIsAddingPage(false)
   }
 }
 
@@ -3375,8 +3389,8 @@ onChange={uploadPhoto}
     Next
   </button>
 
-  <button onClick={addNewPage}>
-    + New Page
+  <button onClick={addNewPage} disabled={isAddingPage}>
+    {isAddingPage ? 'Adding...' : '+ New Page'}
   </button>
 
   <button onClick={deleteCurrentPage}>
