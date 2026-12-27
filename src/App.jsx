@@ -2535,7 +2535,7 @@ const deleteCurrentPage = async () => {
       )
 
     return (
-      <main className="app">
+      <main className="app app-enter">
 
         {!isOpen ? (
 
